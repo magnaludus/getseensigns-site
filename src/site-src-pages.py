@@ -1257,11 +1257,52 @@ write(path,pf_page)
 
 # ---------- /feeds/google-products.xml: Google Merchant Center product feed ----------
 # RSS 2.0 with the g: namespace, one item per priced option (the same SKUs as the order panel, so ids stay stable).
-# Shipping and returns are set once in Merchant Center (free shipping, lower 48), not per item here.
+# Returns are set once in Merchant Center. Each item carries its own free shipping to the lower 48 with the same
+# handling and transit days as its product page's schema (shipping_details), so Google sees real delivery times.
 from xml.sax.saxutils import escape as _xe
 # options with their own photo use it as the main feed image
 FEED_IMG={'retractable-33x81-deluxe':'/assets/img/g-05-retractable-banner-deluxe.jpg','stretch-6ft':'/assets/img/g-09-table-throw-stretch.jpg','stretch-8ft':'/assets/img/g-09-table-throw-stretch-2.jpg'}
 _sku_offer={sku: off.split('|',1)[1] for off, sku in ORDER_CATALOG['offers'].items()}
+
+# Feed photos. Google Shopping wants product photos without promotional text. A few photos carry the
+# "GET SEEN / Free proof in 12 hrs / Free shipping" bar along the bottom (under a thin yellow line); the feed gets a
+# copy in /assets/img/feed/ with that bar cut off. The pages keep the full photo. Infographics (materials, how it
+# works, specs) and the pack price cards stay on the pages but out of the feed. A photo that is one option's own
+# main feed image (deluxe stand, stretch covers) is not added to that product's other options.
+FEED_SKIP_SUFFIX=('-materials','-how','-specs','-pricing')
+FEED_SKIP={'/assets/img/g-19-custom-patches-2','/assets/img/g-20-metal-business-cards-2'}
+_FEED_VARIANT={v[:-4] for v in FEED_IMG.values()}
+def _feed_photo(base):
+    """base: '/assets/img/name' (no extension). Returns the URL path Google gets for it."""
+    im=Image.open(SITE+base+'.jpg').convert('RGB'); w,h=im.size; px=im.load()
+    cols=range(0,w,4)
+    cut=next((y for y in range(int(h*0.8),h) if sum(1 for x in cols if px[x,y][0]>200 and px[x,y][1]>160 and px[x,y][2]<90)>0.8*len(cols)),None)
+    if cut is None: return base+'.jpg'
+    out='/assets/img/feed/'+os.path.basename(base)+'.jpg'
+    os.makedirs(SITE+'/assets/img/feed',exist_ok=True)
+    im.crop((0,0,w,cut)).save(SITE+out,quality=90,optimize=True)
+    return out
+_feed_photo_cache={}
+def feed_photo(base):
+    if base not in _feed_photo_cache: _feed_photo_cache[base]=_feed_photo(base)
+    return _feed_photo_cache[base]
+def _feed_gallery(p, img_k):
+    """The product page's gallery photos, in page order, that belong in the feed for an option shown by img_k."""
+    g=[f'/assets/img/g-{img_k}-2']
+    if os.path.exists(f'{SITE}/assets/img/g-{img_k}-3.jpg'): g.append(f'/assets/img/g-{img_k}-3')
+    if not p.get('extra'): g+=[b for b,_ in p.get('gallery_extra',[])]
+    return [b for b in g if os.path.exists(SITE+b+'.jpg') and b not in FEED_SKIP and b not in _FEED_VARIANT and not b.endswith(FEED_SKIP_SUFFIX)]
+def _feed_ship(p, offer_text):
+    """(handling, transit) in business days: the same numbers the product page's Offer schema carries."""
+    od=p.get('offer_days') or {}
+    if not p.get('extra') and offer_text in od: days, ship = od[offer_text], (None, None)
+    else: days, ship = p['days'], (p.get('handling'), p.get('transit'))
+    h=ship[0] or ((3,5) if str(days).startswith('5') else (1,3))
+    return h, ship[1] or (2,5)
+def _feed_shipping_xml(h, t):
+    return ''.join(f'    <g:shipping><g:country>US</g:country><g:region>{st}</g:region><g:service>Free shipping</g:service><g:price>0.00 USD</g:price>'
+                   f'<g:min_handling_time>{h[0]}</g:min_handling_time><g:max_handling_time>{h[1]}</g:max_handling_time>'
+                   f'<g:min_transit_time>{t[0]}</g:min_transit_time><g:max_transit_time>{t[1]}</g:max_transit_time></g:shipping>\n' for st in LOWER_48)
 def _feed_items():
     out=[]
     for p in P:
@@ -1277,8 +1318,15 @@ def _feed_items():
                 name=x['name']; img_k=x['key']
             title=(f'{name}, {offer_text}' if offer_text else name).replace('×','x')
             title=_re.sub(r'\s+',' ',title.replace('—',',').replace('–','-')).strip()[:150]
-            add=f'/assets/img/g-{img_k}-2.jpg'
-            main_img=FEED_IMG.get(sku, f'/assets/img/p-{img_k}.jpg')
+            own=FEED_IMG.get(sku)
+            main_img=own or feed_photo(f'/assets/img/p-{img_k}')
+            if own:
+                # an option with its own photo also gets the product's other photos of that same option (stretch 6 ft and 8 ft)
+                adds=[v for s,v in FEED_IMG.items() if s!=sku and s.split('-')[0]==sku.split('-')[0]]
+            else:
+                adds=[feed_photo(b) for b in _feed_gallery(p, img_k)]
+            adds=[a for a in dict.fromkeys(adds) if a!=main_img][:10]
+            hand,trans=_feed_ship(p, offer_text)
             desc=_re.sub(r'\s+',' ',html.unescape(_re.sub('<[^>]+>','',p['desc']+' '+p['lede']))).replace('—',',').strip()[:5000]
             out.append(f'''  <item>
     <g:id>{_xe(sku)}</g:id>
@@ -1286,8 +1334,9 @@ def _feed_items():
     <g:description>{_xe(desc)}</g:description>
     <g:link>{BASE}/{slug}/</g:link>
     <g:image_link>{BASE}{main_img}</g:image_link>
-{f"    <g:additional_image_link>{BASE}{add}</g:additional_image_link>{chr(10)}" if os.path.exists(SITE+add) else ""}    <g:availability>in_stock</g:availability>
+{''.join(f"    <g:additional_image_link>{BASE}{a}</g:additional_image_link>{chr(10)}" for a in adds)}    <g:availability>in_stock</g:availability>
     <g:price>{row["price"]:.2f} USD</g:price>
+{_feed_shipping_xml(hand, trans)}
     <g:brand>Get Seen Signs</g:brand>
     <g:condition>new</g:condition>
     <g:identifier_exists>no</g:identifier_exists>
