@@ -53,9 +53,24 @@ test('the Merchant Center feed is RSS 2.0 with the g: namespace, one item per SK
     assert.equal(/<g:price>([^<]+)</.exec(item)[1], (CATALOG[id].amount / 100).toFixed(2) + ' USD', id + ' price');
     assert.match(/<g:link>([^<]+)</.exec(item)[1], /^https:\/\/getseensignsco\.com\/[a-z0-9-]+\/$/);
     assert.ok(/<g:title>([^<]+)</.exec(item)[1].length <= 150);
+    // free shipping, lower 48 only: one <g:shipping> per state, never AK or HI, each with handling and transit days
+    const ship = [...item.matchAll(/<g:shipping>(.*?)<\/g:shipping>/g)].map((m) => m[1]);
+    const regions = ship.map((s) => /<g:region>([A-Z]{2})<\/g:region>/.exec(s)[1]);
+    assert.equal(new Set(regions).size, 48, id + ' ships to the 48 contiguous states');
+    assert.ok(!regions.includes('AK') && !regions.includes('HI'), id + ' no AK or HI');
+    for (const s of ship) {
+      assert.match(s, /<g:country>US<\/g:country>.*<g:price>0\.00 USD<\/g:price>/);
+      for (const t of ['min_handling_time', 'max_handling_time', 'min_transit_time', 'max_transit_time']) assert.match(s, new RegExp(`<g:${t}>\\d+</g:${t}>`), id + ' ' + t);
+    }
+    // feed photos: files that exist, never an infographic or a pack price card
+    for (const [, u] of item.matchAll(/<g:(?:image_link|additional_image_link)>https:\/\/getseensignsco\.com\/([^<]+)</g)) {
+      assert.ok(existsSync(new URL(u, root)), u + ' exists');
+      assert.doesNotMatch(u, /-(materials|how|specs|pricing)\.jpg$|g-19-custom-patches-2|g-20-metal-business-cards-2/, u);
+    }
   }
   assert.doesNotMatch(xml, /\u2014|Veracity/);
-  assert.doesNotMatch(xml, CITY);
+  // the state codes in the shipping regions are the only place a state may appear; no city or area anywhere else
+  assert.doesNotMatch(xml.replace(/<g:region>[A-Z]{2}<\/g:region>/g, ''), CITY);
 });
 
 test('the booth bundles page links the real product pages, adds up its prices honestly, and is in the sitemap', () => {
