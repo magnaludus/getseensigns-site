@@ -128,10 +128,18 @@ function summary(items, order) {
 <p class="fine">Sales tax is added at checkout where required.${hasShipping ? '' : ' Shipping to the lower 48 states is free.'}</p>`;
 }
 
+function proofFileView(f, i, total) {
+  const href = esc(f.url);
+  const pdf = f.content_type === 'application/pdf' || isPdf(f.url);
+  if (pdf) {
+    const label = total > 1 ? 'Open proof ' + (i + 1) + ' of ' + total + ' (PDF)' : 'Open your proof (PDF)';
+    return `<div class="row-btns"><a class="btn btn-y" href="${href}" target="_blank" rel="noopener noreferrer">${esc(label)}</a></div>`;
+  }
+  return `<a href="${href}" target="_blank" rel="noopener noreferrer"><img src="${href}" alt="Proof image ${i + 1} of ${total}" loading="${i ? 'lazy' : 'eager'}"></a>`;
+}
+
 function proofImages(proof) {
-  return `<div class="proofs">${proof.files
-    .map((f, i) => `<a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(f.url)}" alt="Proof image ${i + 1} of ${proof.files.length}" loading="${i ? 'lazy' : 'eager'}"></a>`)
-    .join('')}</div>`;
+  return `<div class="proofs">${proof.files.map((f, i) => proofFileView(f, i, proof.files.length)).join('')}</div>`;
 }
 
 const alertBox = (kind, text) => (text ? `<div class="alert ${kind}" role="${kind === 'bad' ? 'alert' : 'status'}">${esc(text)}</div>` : '');

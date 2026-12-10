@@ -47,12 +47,18 @@
   </section>
 
   <section class="adm-card">
-    <h2>2. Send the proof</h2>
-    <p class="adm-help">Orders from the website start as <b>awaiting_proof</b> (shown as "needs proof" below). Click the order in the list, paste the link to the proof image, and the customer gets the proof email with their approval link. The same form sends a new proof after a revision request.</p>
-    <form id="proof-form" class="adm-grid">
-      <label>Order number<input type="text" id="p-order" placeholder="GS-XXXXXXXX" required></label>
-      <label>New proof image link<input type="text" id="p-url" required></label>
-      <div class="wide"><button class="btn btn-line btn-sm" type="submit">Send proof and email customer</button></div>
+    <h2 id="send-proof-h">2. Send the proof</h2>
+    <p class="adm-help">Orders from the website start as <b>awaiting_proof</b> (shown as "needs proof" below). Click the order in the list, choose the proof file (or paste a link), and the customer gets the proof email with their approval link. The same form sends a new proof after a revision request.</p>
+    <form id="proof-form" class="adm-grid" aria-labelledby="send-proof-h">
+      <label for="p-order">Order number<input type="text" id="p-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+      <div class="wide adm-drop" id="p-drop">
+        <label for="p-file">Proof file<input type="file" id="p-file" name="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.pdf" aria-describedby="p-file-help"></label>
+        <p class="adm-help" id="p-file-help">Drop a PNG, JPEG, WebP, GIF or PDF here, or choose a file. 20 MB max. A link still works if you already have one.</p>
+        <p class="adm-help" id="p-drop-state" aria-live="polite"></p>
+        <div id="p-preview"></div>
+      </div>
+      <label class="wide" for="p-url">Or paste a proof image link<input type="url" id="p-url" name="proof_image_url" inputmode="url" placeholder="https://" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="p-file-help"></label>
+      <div class="wide"><button class="btn btn-line btn-sm" id="p-submit" type="submit">Send proof and email customer</button></div>
     </form>
     <div id="proof-result" class="adm-result" role="status"></div>
   </section>

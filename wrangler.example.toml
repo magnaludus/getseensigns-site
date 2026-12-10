@@ -16,3 +16,9 @@ pages_build_output_dir = "."
 binding = "DB"
 database_name = "getseensigns-orders"
 database_id = "00000000-0000-0000-0000-000000000000" # from `wrangler d1 create getseensigns-orders`
+
+# Proof images uploaded from /admin/. Not the designer's PROOFS bucket. On the live project this binding
+# is added in the dashboard (variable name ORDER_PROOFS, bucket gss-proofs). Leave public access and r2.dev off.
+[[r2_buckets]]
+binding = "ORDER_PROOFS"
+bucket_name = "gss-proofs"
