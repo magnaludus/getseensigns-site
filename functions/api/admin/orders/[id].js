@@ -6,6 +6,8 @@ import { previewPlan, describePieces } from '../../../../assets/design/model/pro
 import { guarded } from '../../../_lib/admin.js';
 import { getDb, all, one } from '../../../_lib/db.js';
 import { getOrderById, loadBundle, evidencePacket, evidenceCore, recordHashOf } from '../../../_lib/orders.js';
+import { listOrderFiles } from '../../../_lib/order-files.js';
+import { listOrderMessages, messageFiles } from '../../../_lib/order-messages.js';
 import { json } from '../../../_lib/util.js';
 
 export async function detailHandler(request, env, now, context) {
@@ -20,6 +22,8 @@ export async function detailHandler(request, env, now, context) {
   const design = intake && intake.design_json ? JSON.parse(intake.design_json) : null;
   const designEnv = { catalog: catalog, fonts: catalog.fonts };
   const evidence = bundle.approval ? Object.assign(evidenceCore(bundle.approval), { record_hash: bundle.approval.record_hash, record_hash_valid: (await recordHashOf(bundle.approval)) === bundle.approval.record_hash }) : null;
+  const files = await listOrderFiles(db, order.id);
+  const messages = messageFiles(await listOrderMessages(db, order.id), files);
   return json({
     ok: true,
     order: Object.assign({}, order, { line_items_json: undefined, items: bundle.items, shipping: order.shipping_json ? JSON.parse(order.shipping_json) : null, shipping_json: undefined }),
@@ -38,6 +42,8 @@ export async function detailHandler(request, env, now, context) {
         }
       : null,
     revisions,
+    messages: messages.map((m) => ({ id: m.id, author: m.author, body: m.body, attachments: m.attachments, created_at: m.created_at })),
+    files,
     evidence,
     shipments: bundle.shipments,
     emails,

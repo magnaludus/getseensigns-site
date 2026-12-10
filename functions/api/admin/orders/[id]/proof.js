@@ -8,6 +8,7 @@ import { getDb } from '../../../../_lib/db.js';
 import { getOrderById, addProof, linksFor } from '../../../../_lib/orders.js';
 import { sendOrderEmail } from '../../../../_lib/emails.js';
 import { proofFromRequest, deleteProofKeys } from '../../../../_lib/proof-files.js';
+import { customerFileUrl, linkProofVideo } from '../../../../_lib/order-files.js';
 import { baseUrl, json } from '../../../../_lib/util.js';
 
 export async function proofHandler(request, env, now, context) {
@@ -28,14 +29,24 @@ export async function proofHandler(request, env, now, context) {
     await deleteProofKeys(env, prepared.keys);
     return json({ ok: false, error: made.error }, made.status || 400);
   }
-  const links = linksFor(baseUrl(request, env), made.order);
-  const mail = await sendOrderEmail(env, db, 'proof_ready', { order: made.order, items: JSON.parse(made.order.line_items_json), links, version: made.version, files: made.files }, now);
+  const base = baseUrl(request, env);
+  const links = linksFor(base, made.order);
+  let videos = [];
+  let videoError;
+  if (body && body.proof_video_id) {
+    const linked = await linkProofVideo(db, made.order, body.proof_video_id, made.version);
+    if (linked.error) videoError = linked.error;
+    else videos = [{ url: customerFileUrl(base, linked.file.id, made.order.token), filename: linked.file.filename, ext: linked.file.ext }];
+  }
+  const mail = await sendOrderEmail(env, db, 'proof_ready', { order: made.order, items: JSON.parse(made.order.line_items_json), links, version: made.version, files: made.files, videos }, now);
   return json({
     ok: true,
     order_id: made.order.id,
     proof_version: made.version,
     proof_url: links.proof,
     proof_image_urls: made.files.map((f) => f.url),
+    proof_video_url: videos.length ? videos[0].url : undefined,
+    video_error: videoError,
     email: { sent: mail.ok, error: mail.ok ? undefined : mail.error },
   });
 }
