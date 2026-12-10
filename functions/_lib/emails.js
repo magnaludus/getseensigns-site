@@ -2,7 +2,7 @@
 // name Get Seen Signs. Customer-facing text names only Get Seen Signs: never a person, a legal name, a street
 // address, a city or a county.
 
-import { SITE, SHOP_EMAIL, SHOP_PHONE, SHOP_PHONE_TEL, esc, money, nowIso, log } from './util.js';
+import { SITE, SHOP_EMAIL, SHOP_PHONE, SHOP_PHONE_TEL, esc, isHttpsUrl, money, nowIso, log } from './util.js';
 import { run, one, all } from './db.js';
 
 const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
@@ -73,6 +73,38 @@ function itemsText(items) {
 const first = (name) => (name ? String(name).trim().split(/\s+/)[0] : '');
 const hello = (order) => (first(order.customer_name) ? 'Hi ' + first(order.customer_name) + ',' : 'Hello,');
 
+function fileIsPdf(file) {
+  if (file && file.content_type === 'application/pdf') return true;
+  try {
+    return file && typeof file.url === 'string' && /\.pdf$/i.test(new URL(file.url).pathname);
+  } catch (_) {
+    return false;
+  }
+}
+
+// The proof image (or a PDF link) inside the proof-ready email. Only https URLs, escaped.
+function proofMedia(files) {
+  const list = (Array.isArray(files) ? files : []).filter((f) => f && typeof f.url === 'string' && isHttpsUrl(f.url));
+  if (!list.length) return { html: '', text: '' };
+  const html = [];
+  const text = [];
+  list.forEach((f, i) => {
+    const label = list.length > 1 ? 'Proof ' + (i + 1) + ' of ' + list.length : 'Your proof';
+    const url = f.url;
+    if (fileIsPdf(f)) {
+      const link = list.length > 1 ? 'Open proof ' + (i + 1) + ' of ' + list.length + ' (PDF)' : 'Open your proof (PDF)';
+      html.push('<p style="margin:0 0 12px"><a href="' + esc(url) + '" style="color:' + INK + ';font-weight:700">' + esc(link) + '</a></p>');
+      text.push(label + ' (PDF): ' + url);
+    } else {
+      html.push(
+        '<a href="' + esc(url) + '" style="text-decoration:none"><img src="' + esc(url) + '" alt="' + esc(label) + '" width="544" style="display:block;width:100%;max-width:544px;height:auto;border:0;margin:0 0 14px"></a>'
+      );
+      text.push(label + ': ' + url);
+    }
+  });
+  return { html: html.join(''), text: text.join('\n') };
+}
+
 // What the customer bought, in plain words, for the thank-you email: "your Vinyl Banner", "your Bulk Yard Signs".
 // One product (any quantity, any options) names it; a mixed order or an odd custom line falls back to "your order".
 export function productPhrase(items) {
@@ -99,6 +131,7 @@ export function renderEmail(kind, ctx) {
     const revised = ctx.version > 1;
     const heading = revised ? 'Your updated proof is ready' : 'Your proof is ready';
     const lead = revised ? 'We updated your proof. Take a look and approve it, or send us another change.' : 'Your free proof is ready. Check the spelling, wording, colors, size and quantity, then approve it or ask for changes.';
+    const media = proofMedia(ctx.files);
     return {
       subject: 'Your Get Seen Signs proof is ready (order ' + ref + ')',
       preheader: lead,
@@ -106,11 +139,11 @@ export function renderEmail(kind, ctx) {
         heading,
         preheader: lead,
         bodyHtml:
-          p(esc(hello(order))) + p(esc(lead)) + button(links.proof, 'Review your proof') + itemRows(items) +
+          p(esc(hello(order))) + p(esc(lead)) + media.html + button(links.proof, 'Review your proof') + itemRows(items) +
           '<p style="margin:6px 0 0;font-size:16px;font-weight:700">Total before sales tax: ' + esc(subtotal) + '</p>' +
           small('Order ' + esc(ref) + '. Three revisions are included. Nothing is printed until you approve the proof. If the button does not work, copy this link: ' + esc(links.proof)),
       }),
-      text: [hello(order), '', lead, '', 'Review your proof: ' + links.proof, '', itemsText(items), 'Total before sales tax: ' + subtotal, '', 'Order ' + ref + '. Three revisions are included. Nothing is printed until you approve the proof.', textFooter()].join('\n'),
+      text: [hello(order), '', lead, ''].concat(media.text ? [media.text, ''] : []).concat(['Review your proof: ' + links.proof, '', itemsText(items), 'Total before sales tax: ' + subtotal, '', 'Order ' + ref + '. Three revisions are included. Nothing is printed until you approve the proof.', textFooter()]).join('\n'),
     };
   }
 

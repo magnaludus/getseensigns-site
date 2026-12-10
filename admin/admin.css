@@ -22,3 +22,8 @@
 .adm-table th,.adm-table td{text-align:left;padding:9px 10px;border-bottom:2px solid var(--paper2);white-space:nowrap}
 .adm-table th{font-family:var(--hd);text-transform:uppercase;letter-spacing:.06em}
 .adm button{font-family:var(--hd);cursor:pointer}
+.adm button:disabled{opacity:.6;cursor:wait}
+.adm-drop{border:2px dashed #8A8478;border-radius:12px;padding:14px 14px 6px;background:var(--paper)}
+.adm-drop.over{border-style:solid;border-color:var(--ink);background:#fff;box-shadow:0 0 0 3px var(--y)}
+.adm-drop input[type=file]{min-height:48px;padding:8px 0}
+.adm-preview{display:block;max-width:100%;max-height:280px;width:auto;height:auto;margin:4px 0 12px;border:2px solid var(--ink);border-radius:10px;background:#fff;object-fit:contain}

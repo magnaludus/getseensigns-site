@@ -7,14 +7,13 @@ import { rememberTerms } from './terms.js';
 import {
   newOrderId, newEvidenceId, newToken, TOKEN_RE, sha256Hex, nowIso, oneLine, multiLine, validEmail, isHttpsUrl, money, log,
 } from './util.js';
+import { sniffProof, normalizeProofType, PROOF_MEDIA_TYPES, PROOF_TYPE_MESSAGE, MAX_PROOF_BYTES, readOwnProofBytes } from './proof-files.js';
 
 export const MAX_FREE_REVISIONS = 3;
 export const CONSENT_TEXT = 'I approve this proof and agree to the Terms of Service';
 
 const MAX_ITEMS = 20;
 const MAX_PROOF_FILES = 6;
-const MAX_PROOF_BYTES = 20 * 1024 * 1024;
-const PROOF_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export const STATUS_LABELS = {
   awaiting_proof: 'We are making your proof',
@@ -87,25 +86,70 @@ async function readLimited(res, max) {
   return bytes;
 }
 
+function proofRecord(url, bytes, type) {
+  return { url: url, sha256: null, content_type: type, bytes: bytes.byteLength, _bytes: bytes };
+}
+
+async function finishProofFiles(pending) {
+  const files = [];
+  for (const row of pending) {
+    const sha256 = await sha256Hex(row._bytes);
+    files.push({ url: row.url, sha256: sha256, content_type: row.content_type, bytes: row.bytes });
+  }
+  const proofHash = files.length === 1 ? files[0].sha256 : await sha256Hex(files.map((f) => f.sha256).join('\n'));
+  return { files, proofHash };
+}
+
+// Bytes already in memory (an upload). The stored record keeps the length, never the bytes.
+export async function hashLocalProofFiles(list) {
+  if (!Array.isArray(list) || !list.length) return { error: 'proof_image_url is required' };
+  if (list.length > MAX_PROOF_FILES) return { error: 'at most ' + MAX_PROOF_FILES + ' proof images' };
+  const pending = [];
+  for (const f of list) {
+    if (!f || typeof f.url !== 'string' || !isHttpsUrl(f.url) || f.url.length > 1000) return { error: 'proof image URLs must be https links' };
+    const bytes = f.data instanceof Uint8Array ? f.data : null;
+    const sizeError = !bytes ? 'proof file is empty' : bytes.byteLength > MAX_PROOF_BYTES ? 'proof image is larger than 20 MB' : bytes.byteLength < 1 ? 'proof file is empty' : null;
+    if (sizeError) return { error: sizeError };
+    const sniffed = sniffProof(bytes);
+    if (!sniffed || !PROOF_MEDIA_TYPES.has(sniffed.type)) return { error: PROOF_TYPE_MESSAGE };
+    if (f.content_type && normalizeProofType(f.content_type) !== sniffed.type) return { error: PROOF_TYPE_MESSAGE };
+    pending.push(proofRecord(f.url, bytes, sniffed.type));
+  }
+  return finishProofFiles(pending);
+}
+
 // Downloads each proof image once, to prove it is a real image and to fix its SHA-256 at the moment the proof
-// is made. The hash goes into the approval evidence.
-export async function hashProofFiles(urls) {
+// is made. The hash goes into the approval evidence. Files this site stored are read from R2 instead of fetched.
+export async function hashProofFiles(urls, env) {
   const files = [];
   for (const url of urls) {
-    let res;
-    try {
-      res = await fetch(url, { redirect: 'follow' });
-    } catch (_) {
-      return { error: 'could not download ' + url };
-    }
-    if (!res.ok) return { error: 'proof image returned HTTP ' + res.status + ': ' + url };
-    const type = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
-    if (!PROOF_TYPES.has(type)) return { error: 'proof must be a png, jpeg, webp or gif image (got ' + (type || 'unknown type') + '): ' + url };
+    const own = await readOwnProofBytes(env, url);
     let bytes;
-    try {
-      bytes = await readLimited(res, MAX_PROOF_BYTES);
-    } catch (err) {
-      return { error: err.message };
+    let type;
+    if (own && own.error) return { error: own.error };
+    if (own) {
+      bytes = own.bytes;
+      const sniffed = sniffProof(bytes);
+      if (!sniffed || !PROOF_MEDIA_TYPES.has(sniffed.type)) return { error: PROOF_TYPE_MESSAGE + ': ' + url };
+      type = sniffed.type;
+    } else {
+      let res;
+      try {
+        res = await fetch(url, { redirect: 'follow' });
+      } catch (_) {
+        return { error: 'could not download ' + url };
+      }
+      if (!res.ok) return { error: 'proof image returned HTTP ' + res.status + ': ' + url };
+      const header = normalizeProofType(res.headers.get('Content-Type') || '');
+      if (!PROOF_MEDIA_TYPES.has(header)) return { error: PROOF_TYPE_MESSAGE + ' (got ' + (header || 'unknown type') + '): ' + url };
+      try {
+        bytes = await readLimited(res, MAX_PROOF_BYTES);
+      } catch (err) {
+        return { error: err.message };
+      }
+      const sniffed = sniffProof(bytes);
+      if (!sniffed || sniffed.type !== header) return { error: PROOF_TYPE_MESSAGE + ' (file contents do not match): ' + url };
+      type = sniffed.type;
     }
     files.push({ url: url, sha256: await sha256Hex(bytes), content_type: type, bytes: bytes.byteLength });
   }
@@ -142,14 +186,14 @@ export async function loadBundle(db, order) {
 
 // ---------- create order and proofs ----------
 
-export async function createOrder(db, body, now) {
+export async function createOrder(db, body, now, env) {
   const email = oneLine(body.customer_email, 200).toLowerCase();
   if (!validEmail(email)) return { error: 'customer_email is not a valid email address' };
   const li = parseLineItems(body.line_items);
   if (li.error) return { error: li.error };
   const pu = proofUrlsFrom(body);
   if (pu.error) return { error: pu.error };
-  const hashed = await hashProofFiles(pu.urls);
+  const hashed = await hashProofFiles(pu.urls, env);
   if (hashed.error) return { error: hashed.error };
 
   const stamp = nowIso(now);
@@ -173,7 +217,7 @@ export async function createOrder(db, body, now) {
       .prepare('INSERT INTO proofs (order_id, version, files_json, proof_hash, note, created_at) VALUES (?, 1, ?, ?, ?, ?)')
       .bind(order.id, JSON.stringify(hashed.files), hashed.proofHash, multiLine(body.proof_note, 1000), stamp),
   ]);
-  return { order: await getOrderById(db, order.id), version: 1 };
+  return { order: await getOrderById(db, order.id), version: 1, files: hashed.files };
 }
 
 // An order that came from the website's order panel or the designer: no proof yet, status awaiting_proof.
@@ -194,10 +238,14 @@ export async function createPendingOrder(db, input, now) {
 }
 
 // A new proof after a revision request (status revision_requested) or a replacement before the customer has acted.
-export async function addProof(db, order, body, now) {
-  const pu = proofUrlsFrom(body);
-  if (pu.error) return { error: pu.error };
-  const hashed = await hashProofFiles(pu.urls);
+export async function addProof(db, order, body, now, env) {
+  let hashed;
+  if (Array.isArray(body.proof_files)) hashed = await hashLocalProofFiles(body.proof_files);
+  else {
+    const pu = proofUrlsFrom(body);
+    if (pu.error) return { error: pu.error };
+    hashed = await hashProofFiles(pu.urls, env);
+  }
   if (hashed.error) return { error: hashed.error };
   const stamp = nowIso(now);
   const results = await db.batch([
@@ -210,7 +258,7 @@ export async function addProof(db, order, body, now) {
   ]);
   if (changes(results[0]) !== 1) return { error: 'this order already has an approved proof; a new proof cannot be added', status: 409 };
   const proof = await one(db, 'SELECT version FROM proofs WHERE order_id = ? ORDER BY version DESC LIMIT 1', [order.id]);
-  return { order: await getOrderById(db, order.id), version: proof.version };
+  return { order: await getOrderById(db, order.id), version: proof.version, files: hashed.files };
 }
 
 // ---------- revisions ----------

@@ -129,6 +129,8 @@ What happens to a request: it is saved in D1 (`design_proof_requests`: the reque
 
 1. Create a private R2 bucket, for example `getseen-design-proofs`. Do not turn on public access or r2.dev.
 2. Pages project → Settings → Bindings → add an R2 bucket binding. Variable name: `PROOFS`.
+
+Order proof images the shop uploads on `/admin/` (section "2. Send the proof") do not use this bucket. They use a separate private bucket `gss-proofs` bound as `ORDER_PROOFS`. See the root README, "Proof image bucket". Do not point `ORDER_PROOFS` at the designer's bucket, and do not reuse the name `PROOFS` for it.
 3. Optional email, using Cloudflare Email Routing on `getseensignsco.com`: verify the destination mailbox, add a `send_email` binding named `SEND_EMAIL`, and set `DESIGN_PROOF_TO` and `DESIGN_PROOF_FROM` (an address on this domain Email Routing can send as). This clashes with an existing MX setup on the domain, so use Brevo instead if the domain's mail is hosted elsewhere.
 4. Set `DESIGN_PROOF_ENABLED` = `true` and redeploy.
 
