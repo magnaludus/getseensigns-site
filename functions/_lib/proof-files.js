@@ -114,7 +114,7 @@ export async function storeProofUploads(request, env, order, opts) {
   }
   const uploads = form.getAll('file').filter(isUpload);
   // No file yet: the caller may still have a pasted URL. Do not require the bucket for that.
-  if (!uploads.length) return { empty: true, note: noteOf(form), url: urlOf(form) };
+  if (!uploads.length) return { empty: true, note: noteOf(form), url: urlOf(form), videoId: videoIdOf(form) };
   if (uploads.length > maxFiles) return { error: maxFiles === 1 ? 'Send one proof file.' : 'at most ' + maxFiles + ' proof images', status: 400 };
   const got = proofBucket(env);
   if (got.error) return { error: got.error, status: 503 };
@@ -162,7 +162,7 @@ export async function storeProofUploads(request, env, order, opts) {
     stored.push({ url: proofFileUrl(base, id, name), data: bytes, content_type: sniffed.type });
     log('proof_file_stored', { order: order.id, type: sniffed.type, bytes: bytes.byteLength });
   }
-  return { files: stored, keys, note: noteOf(form) };
+  return { files: stored, keys, note: noteOf(form), videoId: videoIdOf(form) };
 }
 
 function noteOf(form) {
@@ -181,12 +181,18 @@ export async function proofFromRequest(request, env, order) {
   const type = (request.headers.get('content-type') || '').toLowerCase();
   if (!type.includes('multipart/form-data')) return { json: true };
   const stored = await storeProofUploads(request, env, order, { maxFiles: MAX_PROOF_FILES });
+  const videoId = stored.videoId || '';
   if (stored.empty) {
     if (!stored.url) return { error: 'Choose a proof file or paste an https link.', status: 400 };
-    return { body: { proof_image_url: stored.url, proof_note: stored.note }, keys: [] };
+    return { body: { proof_image_url: stored.url, proof_note: stored.note, proof_video_id: videoId }, keys: [] };
   }
   if (stored.error) return stored;
-  return { body: { proof_files: stored.files, proof_note: stored.note }, keys: stored.keys };
+  return { body: { proof_files: stored.files, proof_note: stored.note, proof_video_id: videoId }, keys: stored.keys };
+}
+
+function videoIdOf(form) {
+  const value = form.get('proof_video_id');
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function hostIsOwn(hostname, env) {

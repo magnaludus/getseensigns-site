@@ -73,6 +73,20 @@ function itemsText(items) {
 const first = (name) => (name ? String(name).trim().split(/\s+/)[0] : '');
 const hello = (order) => (first(order.customer_name) ? 'Hi ' + first(order.customer_name) + ',' : 'Hello,');
 
+function linkedFiles(files) {
+  const list = (Array.isArray(files) ? files : []).filter((f) => f && typeof f.url === 'string' && isHttpsUrl(f.url));
+  if (!list.length) return { html: '', text: '' };
+  const html = list
+    .map((f) => {
+      const watch = f.ext === 'mp4' || f.ext === 'webm';
+      const label = watch ? 'Watch the video' : 'Download ' + (f.filename || 'file');
+      return '<p style="margin:0 0 12px"><a href="' + esc(f.url) + '" style="color:' + INK + ';font-weight:700">' + esc(label) + '</a></p>';
+    })
+    .join('');
+  const text = list.map((f) => ((f.ext === 'mp4' || f.ext === 'webm') ? 'Watch the video: ' : 'Download ' + (f.filename || 'file') + ': ') + f.url).join('\n');
+  return { html, text };
+}
+
 function fileIsPdf(file) {
   if (file && file.content_type === 'application/pdf') return true;
   try {
@@ -132,6 +146,7 @@ export function renderEmail(kind, ctx) {
     const heading = revised ? 'Your updated proof is ready' : 'Your proof is ready';
     const lead = revised ? 'We updated your proof. Take a look and approve it, or send us another change.' : 'Your free proof is ready. Check the spelling, wording, colors, size and quantity, then approve it or ask for changes.';
     const media = proofMedia(ctx.files);
+    const clips = linkedFiles(ctx.videos);
     return {
       subject: 'Your Get Seen Signs proof is ready (order ' + ref + ')',
       preheader: lead,
@@ -139,11 +154,11 @@ export function renderEmail(kind, ctx) {
         heading,
         preheader: lead,
         bodyHtml:
-          p(esc(hello(order))) + p(esc(lead)) + media.html + button(links.proof, 'Review your proof') + itemRows(items) +
+          p(esc(hello(order))) + p(esc(lead)) + media.html + clips.html + button(links.proof, 'Review your proof') + itemRows(items) +
           '<p style="margin:6px 0 0;font-size:16px;font-weight:700">Total before sales tax: ' + esc(subtotal) + '</p>' +
           small('Order ' + esc(ref) + '. Three revisions are included. Nothing is printed until you approve the proof. If the button does not work, copy this link: ' + esc(links.proof)),
       }),
-      text: [hello(order), '', lead, ''].concat(media.text ? [media.text, ''] : []).concat(['Review your proof: ' + links.proof, '', itemsText(items), 'Total before sales tax: ' + subtotal, '', 'Order ' + ref + '. Three revisions are included. Nothing is printed until you approve the proof.', textFooter()]).join('\n'),
+      text: [hello(order), '', lead, ''].concat(media.text ? [media.text, ''] : []).concat(clips.text ? [clips.text, ''] : []).concat(['Review your proof: ' + links.proof, '', itemsText(items), 'Total before sales tax: ' + subtotal, '', 'Order ' + ref + '. Three revisions are included. Nothing is printed until you approve the proof.', textFooter()]).join('\n'),
     };
   }
 
@@ -245,6 +260,23 @@ export function renderEmail(kind, ctx) {
           small(esc(claim)) + small('Order ' + esc(ref) + '.'),
       }),
       text: [hello(order), '', thanks, '', arrived, '', ask, '', url ? 'Leave a review: ' + url : '', reply, '', claim, '', 'Order ' + ref + '.', textFooter()].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n'),
+    };
+  }
+
+  if (kind === 'order_message') {
+    const said = typeof ctx.message === 'string' ? ctx.message : '';
+    const clips = linkedFiles(ctx.files);
+    const lead = 'There is a new message about your order.';
+    const bodyHtml = said ? '<p style="margin:0 0 12px;white-space:pre-wrap">' + esc(said) + '</p>' : p('We sent a file with your order.');
+    return {
+      subject: 'New message about your Get Seen Signs order ' + ref,
+      preheader: lead,
+      html: layout({
+        heading: 'New message',
+        preheader: lead,
+        bodyHtml: p(esc(hello(order))) + p(esc(lead)) + bodyHtml + clips.html + button(links.proof, 'Open your proof') + small('Order ' + esc(ref) + '. Reply from your proof page, or reply to this email. If the button does not work, copy this link: ' + esc(links.proof)),
+      }),
+      text: [hello(order), '', lead, '', said, '', clips.text, clips.text ? '' : null, 'Open your proof: ' + links.proof, '', 'Order ' + ref + '.', textFooter()].filter((l) => l != null).join('\n'),
     };
   }
 
@@ -350,10 +382,10 @@ export async function reviewRequestSent(db, orderId) {
   return !!(row && row.n > 0);
 }
 
-export async function sendShopAlert(env, db, orderId, kind, subject, lines, now) {
+export async function sendShopAlert(env, db, orderId, kind, subject, lines, now, replyTo) {
   const mail = renderShopAlert(subject, lines);
   try {
-    const id = await brevoSend(env, { to: SHOP_EMAIL, subject: mail.subject, html: mail.html, text: mail.text, tags: ['shop', kind] });
+    const id = await brevoSend(env, { to: SHOP_EMAIL, subject: mail.subject, html: mail.html, text: mail.text, tags: ['shop', kind], replyTo: replyTo || undefined });
     await record(db, orderId, kind, SHOP_EMAIL, 'sent', '', id, now);
     return { ok: true };
   } catch (err) {

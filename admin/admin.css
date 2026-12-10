@@ -27,3 +27,9 @@
 .adm-drop.over{border-style:solid;border-color:var(--ink);background:#fff;box-shadow:0 0 0 3px var(--y)}
 .adm-drop input[type=file]{min-height:48px;padding:8px 0}
 .adm-preview{display:block;max-width:100%;max-height:280px;width:auto;height:auto;margin:4px 0 12px;border:2px solid var(--ink);border-radius:10px;background:#fff;object-fit:contain}
+.adm progress{width:100%;height:1.25rem;accent-color:var(--ink);margin-top:8px}
+.adm-msg{border:2px solid var(--ink);border-radius:12px;padding:12px 14px;margin:0 0 10px;background:var(--paper)}
+.adm-msg p{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.adm-msg video{display:block;width:100%;height:auto;max-height:360px;background:#14161A;border-radius:10px;margin-top:8px}
+.adm label.wide input[type=checkbox]{width:auto;margin-right:8px}
+@media (max-width:640px){.adm{padding:28px 14px 64px}.adm-card{padding:16px}}

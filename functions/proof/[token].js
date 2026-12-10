@@ -8,6 +8,7 @@ import { getOrderByToken, loadBundle, approveProof, requestRevision, startChecko
 import { readTerms } from '../_lib/terms.js';
 import { sendOrderEmail, sendShopAlert } from '../_lib/emails.js';
 import { proofPage, messagePage } from '../_lib/pages.js';
+import { threadView, readPostedForm, acceptCustomerMessage } from '../_lib/order-customer.js';
 import { baseUrl, clientIp, userAgent, html, redirect, sameOrigin, log } from '../_lib/util.js';
 
 const NOT_FOUND = () => html(messagePage('Link not found', 'We could not find that proof. Please use the link from your email, or contact us.'), 404);
@@ -27,7 +28,8 @@ export async function showHandler(request, env, token, extra) {
   if (!order) return NOT_FOUND();
   const bundle = await loadBundle(db, order);
   const terms = order.status === 'proof_sent' ? await termsOrNull(request, env) : null;
-  return html(proofPage(bundle, Object.assign({ terms }, extra)), (extra && extra.status) || 200);
+  const thread = await threadView(db, order, request);
+  return html(proofPage(bundle, Object.assign({ terms }, thread, extra)), (extra && extra.status) || 200);
 }
 
 export async function postHandler(request, env, token, now, ctx) {
@@ -35,12 +37,13 @@ export async function postHandler(request, env, token, now, ctx) {
   const db = await getDb(env);
   const order = await getOrderByToken(db, token);
   if (!order) return NOT_FOUND();
-  let form;
-  try {
-    const data = await request.formData();
-    form = Object.fromEntries([...data.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : '']));
-  } catch (_) {
-    return showHandler(request, env, token, { error: 'We could not read that form. Please try again.', status: 400 });
+  const posted = await readPostedForm(request);
+  if (posted.error) return showHandler(request, env, token, { error: 'We could not read that form. Please try again.', status: 400 });
+  const form = posted.form;
+  if (form.action === 'message') {
+    const sent = await acceptCustomerMessage(db, env, request, order, form, now, ctx, 'proof');
+    if (sent.response) return sent.response;
+    return showHandler(request, env, token, { threadError: sent.error, threadBody: sent.threadBody, status: sent.status || 400 });
   }
   const meta = { ip: clientIp(request), userAgent: userAgent(request) };
   const base = baseUrl(request, env);

@@ -57,6 +57,8 @@
         <p class="adm-help" id="p-drop-state" aria-live="polite"></p>
         <div id="p-preview"></div>
       </div>
+      <label class="wide" for="p-video">Walkaround video, optional<input type="file" id="p-video" name="proof_video" accept="video/mp4,video/webm,.mp4,.webm" aria-describedby="p-video-help"></label>
+      <p class="adm-help wide" id="p-video-help">MP4 or WebM, up to 100 MB. It plays on the proof page and the proof email links to it. Sent in parts.</p>
       <label class="wide" for="p-url">Or paste a proof image link<input type="url" id="p-url" name="proof_image_url" inputmode="url" placeholder="https://" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="p-file-help"></label>
       <div class="wide"><button class="btn btn-line btn-sm" id="p-submit" type="submit">Send proof and email customer</button></div>
     </form>
@@ -75,6 +77,27 @@
     <div id="track-result" class="adm-result" role="status"></div>
   </section>
 
+  <section class="adm-card" id="thread-card">
+    <h2 id="msg-h">4. Messages and files</h2>
+    <p class="adm-help">Click an order in the list. A message emails the customer a link back to their proof page. Art and video they sent are listed here. A walkaround plays on their proof page.</p>
+    <form id="msg-form" class="adm-grid" aria-labelledby="msg-h">
+      <label for="m-order">Order number<input type="text" id="m-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+      <label class="wide" for="m-body">Message<textarea id="m-body" name="body" rows="4" maxlength="2000" aria-describedby="m-help"></textarea></label>
+      <p class="adm-help wide" id="m-help">2000 characters at most. Write a message, attach a file, or both.</p>
+      <label class="wide" for="m-file">Attach files<input type="file" id="m-file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.svg,.ai,.eps,.mp4,.mov,.webm,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,application/pdf,video/mp4,video/quicktime,video/webm" aria-describedby="m-file-help"></label>
+      <p class="adm-help wide" id="m-file-help">PNG, JPEG, WebP, GIF, PDF, SVG, AI, or EPS up to 50 MB. MP4, MOV, or WebM up to 100 MB. Uploaded in 8 MB parts.</p>
+      <label class="wide" for="m-proof-video"><input type="checkbox" id="m-proof-video"> This video is a proof walkaround (MP4 or WebM, plays on the proof page)</label>
+      <div class="wide"><button class="btn btn-line btn-sm" id="m-submit" type="submit">Send message</button></div>
+    </form>
+    <div id="message-progress-wrap" hidden>
+      <label for="message-progress">Upload progress</label>
+      <progress id="message-progress" max="1" value="0"></progress>
+    </div>
+    <div id="m-result" class="adm-result" role="status"></div>
+    <div id="m-thread"></div>
+    <div id="m-files"></div>
+  </section>
+
   <section class="adm-card">
     <h2>Recent orders</h2>
     <p class="adm-help">Click a row to fill in the order number above.</p>
@@ -82,6 +105,7 @@
     <div class="adm-scroll"><table class="adm-table"><thead><tr><th>Order</th><th>Status</th><th>Customer</th><th>Total</th><th>Created</th></tr></thead><tbody id="orders"></tbody></table></div>
   </section>
 </main>
+<script src="/assets/order/upload.js" defer></script>
 <script src="/admin/admin.js" defer></script>
 </body>
 </html>

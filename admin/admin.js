@@ -117,7 +117,9 @@
         tr.addEventListener('click', function () {
           $('p-order').value = o.id;
           $('t-order').value = o.id;
+          if ($('m-order')) $('m-order').value = o.id;
           $('p-file').focus();
+          loadThread(o.id);
         });
         [o.id, o.status === 'awaiting_proof' ? 'needs proof' : o.status, o.customer_email, '$' + (o.subtotal_cents / 100).toFixed(2), o.created_at.slice(0, 16).replace('T', ' ')].forEach(function (v) {
           var td = document.createElement('td');
@@ -210,16 +212,34 @@
     }
     fileInput.removeAttribute('aria-invalid');
     urlInput.removeAttribute('aria-invalid');
-    var path = '/api/admin/orders/' + encodeURIComponent($('p-order').value.trim()) + '/proof';
-    var pending = file ? (function () {
-      setStatus(out, 'Uploading...');
-      var fd = new FormData();
-      fd.append('file', file);
-      return api('POST', path, null, fd);
-    })() : (function () {
+    var orderId = $('p-order').value.trim();
+    var path = '/api/admin/orders/' + encodeURIComponent(orderId) + '/proof';
+    var video = $('p-video') && $('p-video').files && $('p-video').files[0];
+    function sendProof(videoFile) {
+      if (file) {
+        setStatus(out, 'Uploading...');
+        var fd = new FormData();
+        fd.append('file', file);
+        if ($('p-note') && $('p-note').value) fd.append('proof_note', $('p-note').value);
+        if (videoFile) fd.append('proof_video_id', videoFile.id);
+        return api('POST', path, null, fd);
+      }
       setStatus(out, 'Saving...');
-      return api('POST', path, { proof_image_url: url });
-    })();
+      var payload = { proof_image_url: url };
+      if (videoFile) payload.proof_video_id = videoFile.id;
+      return api('POST', path, payload);
+    }
+    var pending = video ? (function () {
+      if (!window.gssUploadFile) return Promise.reject(new Error('Upload script did not load.'));
+      if (video.size > 100 * 1024 * 1024) return Promise.reject(new Error('That video is larger than 100 MB.'));
+      if (!video.size) return Promise.reject(new Error('That video is empty.'));
+      setStatus(out, 'Uploading video...');
+      return window.gssUploadFile(video, '/api/admin/orders/' + encodeURIComponent(orderId) + '/uploads', {
+        headers: { Authorization: 'Bearer ' + token },
+        role: 'proof_video',
+        onProgress: function (done, total) { setStatus(out, 'Uploading video, part ' + Math.min(total, done + 1) + ' of ' + total + '...'); },
+      }).then(sendProof);
+    })() : sendProof(null);
     var btn = $('p-submit');
     btn.disabled = true;
     pending.then(function (data) {
@@ -247,6 +267,142 @@
 
   $('refresh').addEventListener('click', function () {
     loadOrders().catch(function (err) { setStatus($('token-status'), err.message, true); });
+  });
+
+  function fileRole(file, walkaround) {
+    var video = /\.(mp4|mov|webm)$/i.test(file.name || '') || /^video\//.test(file.type || '');
+    if (walkaround) return 'proof_video';
+    return video ? 'video' : 'art';
+  }
+
+  function renderThread(data) {
+    var thread = $('m-thread');
+    var files = $('m-files');
+    if (!thread || !files) return;
+    thread.textContent = '';
+    files.textContent = '';
+    var heading = document.createElement('h3');
+    heading.textContent = 'Thread';
+    thread.appendChild(heading);
+    (data.messages || []).forEach(function (m) {
+      var box = document.createElement('div');
+      box.className = 'adm-msg';
+      var who = document.createElement('p');
+      var whoName = document.createElement('strong');
+      whoName.textContent = m.author === 'admin' ? 'Get Seen Signs' : 'Customer';
+      who.appendChild(whoName);
+      who.appendChild(document.createTextNode(' ' + (m.created_at || '').replace('T', ' ').slice(0, 16)));
+      box.appendChild(who);
+      if (m.body) {
+        var said = document.createElement('p');
+        said.textContent = m.body;
+        box.appendChild(said);
+      }
+      thread.appendChild(box);
+    });
+    if (!(data.messages || []).length) {
+      var empty = document.createElement('p');
+      empty.className = 'adm-help';
+      empty.textContent = 'No messages yet.';
+      thread.appendChild(empty);
+    }
+    var fileHeading = document.createElement('h3');
+    fileHeading.textContent = 'Files';
+    files.appendChild(fileHeading);
+    (data.files || []).forEach(function (file) {
+      var row = document.createElement('div');
+      row.className = 'adm-msg';
+      var title = document.createElement('p');
+      title.textContent = file.filename + ' (' + Math.max(1, Math.round(file.bytes / 1024)) + ' KB, ' + file.role + ')';
+      row.appendChild(title);
+      if (file.dpi_text) {
+        var note = document.createElement('p');
+        note.className = 'adm-help';
+        note.textContent = file.dpi_text;
+        row.appendChild(note);
+      }
+      var link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'btn btn-line btn-sm';
+      link.textContent = (file.ext === 'mp4' || file.ext === 'webm') ? 'Play' : 'Download';
+      link.addEventListener('click', function () { openFile(file, row); });
+      row.appendChild(link);
+      files.appendChild(row);
+    });
+  }
+
+  function openFile(file, row) {
+    fetch('/order-files/' + encodeURIComponent(file.id), { headers: { Authorization: 'Bearer ' + token } }).then(function (res) {
+      if (!res.ok) throw new Error('Could not open that file.');
+      return res.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      if (file.ext === 'mp4' || file.ext === 'webm') {
+        var video = document.createElement('video');
+        video.controls = true;
+        video.playsInline = true;
+        video.setAttribute('playsinline', '');
+        video.width = 640;
+        video.height = 360;
+        video.src = url;
+        row.appendChild(video);
+        return;
+      }
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = file.filename || 'file';
+      a.textContent = 'Save ' + (file.filename || 'file');
+      row.appendChild(a);
+      a.click();
+    }).catch(function (err) { setStatus($('m-result'), err.message, true); });
+  }
+
+  function loadThread(id) {
+    if (!id) return Promise.resolve();
+    return api('GET', '/api/admin/orders/' + encodeURIComponent(id)).then(renderThread);
+  }
+
+  if ($('msg-form')) $('msg-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var out = $('m-result');
+    var orderId = $('m-order').value.trim();
+    var chosen = $('m-file').files ? Array.prototype.slice.call($('m-file').files) : [];
+    var walkaround = $('m-proof-video').checked;
+    if (walkaround && !chosen.some(function (file) { return /\.(mp4|webm)$/i.test(file.name || ''); })) {
+      setStatus(out, 'A proof walkaround must be an MP4 or WebM video.', true);
+      return;
+    }
+    var btn = $('m-submit');
+    btn.disabled = true;
+    setStatus(out, chosen.length ? 'Uploading...' : 'Sending...');
+    var ids = [];
+    function one(index) {
+      if (index >= chosen.length) return Promise.resolve();
+      var file = chosen[index];
+      return window.gssUploadFile(file, '/api/admin/orders/' + encodeURIComponent(orderId) + '/uploads', {
+        headers: { Authorization: 'Bearer ' + token },
+        role: fileRole(file, walkaround && /\.(mp4|webm)$/i.test(file.name || '')),
+        onProgress: function (done, total) {
+          var bar = $('message-progress');
+          $('message-progress-wrap').hidden = false;
+          if (bar) { bar.max = total; bar.value = done; }
+          setStatus(out, 'Uploading ' + file.name + ', part ' + Math.min(total, done + 1) + ' of ' + total + '...');
+        },
+      }).then(function (stored) { ids.push(stored.id); return one(index + 1); });
+    }
+    one(0).then(function () {
+      return api('POST', '/api/admin/orders/' + encodeURIComponent(orderId) + '/messages', { body: $('m-body').value, file_ids: ids });
+    }).then(function (data) {
+      $('message-progress-wrap').hidden = true;
+      setStatus(out, data.email && data.email.sent ? 'Message sent. The customer was emailed.' : 'Message saved. The email did NOT send.');
+      $('m-body').value = '';
+      $('m-file').value = '';
+      $('m-proof-video').checked = false;
+      return loadThread(orderId);
+    }).catch(function (err) {
+      $('message-progress-wrap').hidden = true;
+      setStatus(out, err.message, true);
+    }).then(function () { btn.disabled = false; });
   });
 
   if (token) loadOrders().then(function () { setStatus($('token-status'), 'Using the token from this tab.'); }).catch(function (err) { setStatus($('token-status'), err.message, true); });

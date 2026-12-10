@@ -163,6 +163,35 @@ curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/tracking \
 
 A pasted proof image must be a public `https` link to a png, jpeg, webp, gif or pdf (20 MB max). It is downloaded once when the proof is created to fix its hash. An uploaded file is checked by its magic bytes (not the browser's type), stored in the `gss-proofs` bucket, and served from this site at `/proof-files/<unguessable id>/<order number>.<ext>` with the matching content type and a long public cache. That path does not list anything. The proof page and the proof email use that URL.
 
+### Messages, customer files, and video proofs
+
+The proof page and the order page share one message thread. The customer is signed in by the same token already in that link. The shop replies from `/admin/` (section 4) with the bearer token. Messages are rows in D1 (`order_messages`: order id, author `customer` or `admin`, body, attachments list, created at). Customer posts are limited to 2000 characters and 8 an hour per order. Every message is stored as text and escaped in the page and in the email.
+
+- Admin post: Brevo emails the customer from sales@getseensignsco.com with a link back to `/proof/<token>`.
+- Customer post: Brevo emails sales@getseensignsco.com, Reply-To the customer.
+
+Files (logo, art, reference, short video) are attached to a message or kept on the order. Allowed types are checked by magic bytes: PNG, JPEG, WebP, GIF, PDF, SVG, AI, EPS (50 MB) and MP4, MOV, WebM (100 MB). SVG, PDF, AI, and EPS are downloaded, never shown inline. Raster art shows its pixel size and, when the line item states a size (a 3x6 banner, an 18x24 sign), an estimated dpi. Under 150 dpi is flagged.
+
+Bytes go in the same private bucket `gss-proofs` (binding `ORDER_PROOFS`) under `order-uploads/<128-bit id>`, separate from `order-proofs/`. A file id by itself is not enough to download it: the request needs the order token or the admin bearer token, and the response sends `X-Content-Type-Options: nosniff`. Nothing is listed.
+
+Pages Functions reject a request body over 100 MB, and buffering a 100 MB video would also exhaust the isolate. Uploads are sent in 8 MB parts (R2 requires at least 5 MB for every part but the last) through the binding. No new R2 API token. One file of 8 MB or less can also be attached from the form with JavaScript off.
+
+An admin can attach an MP4 or WebM walkaround to a proof (`proof_video_id` on the proof call, after uploading it) or to a message. The proof page plays it with `<video controls playsinline>`. The email links to it. There is no Cloudflare Stream.
+
+```bash
+# Customer, from the proof link. JSON start, then one raw PUT per part, then complete.
+curl -X POST https://getseensignsco.com/api/orders/$TOKEN/uploads \
+  -H 'Content-Type: application/json' \
+  -d '{"filename":"logo.png","bytes":12000,"role":"art"}'
+
+# Admin message. file_ids come back from the upload complete call.
+curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/messages \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"body":"Here is a walkaround of the proof.","file_ids":["<file id>"]}'
+```
+
+Table `order_messages` and the file tables are in `migrations/0007_order_messages.sql` and are also created on first use. No new binding and no new environment variable: this uses `DB`, `ORDER_PROOFS`, `BREVO_API_KEY`, and `ADMIN_TOKEN`. Apply the migration with `wrangler d1 execute` if you do not want to wait for the first request. A merge to `main` deploys by itself (the workflow runs on every push to `main` that changes the site). The binding has to exist before that deploy if the first request should accept uploads; paste-a-link proofs keep working without it.
+
 ```bash
 # One call: upload the file and email the proof.
 curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/proof \
