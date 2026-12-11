@@ -10,6 +10,7 @@ import { getDb } from '../../_lib/db.js';
 import { getOrderById, linksFor } from '../../_lib/orders.js';
 import { sendOrderEmail, dueReviewRequests, reviewDelayHours } from '../../_lib/emails.js';
 import { baseUrl, json } from '../../_lib/util.js';
+import { logAction } from '../../_lib/admin-work.js';
 
 export async function listHandler(request, env, now) {
   const db = await getDb(env);
@@ -17,7 +18,7 @@ export async function listHandler(request, env, now) {
   return json({ ok: true, delay_hours: reviewDelayHours(env), due: due.map((r) => ({ order_id: r.order_id, delivered_at: r.delivered_at })) });
 }
 
-export async function sendHandler(request, env, now) {
+export async function sendHandler(request, env, now, context) {
   const db = await getDb(env);
   const due = await dueReviewRequests(db, now, reviewDelayHours(env));
   const results = [];
@@ -28,6 +29,7 @@ export async function sendHandler(request, env, now) {
     const mail = await sendOrderEmail(env, db, 'review_request', { order, items: JSON.parse(order.line_items_json), links }, now);
     results.push({ order_id: order.id, sent: mail.ok, error: mail.ok ? undefined : mail.error });
   }
+  if (due.length) await logAction(db, context, now, 'review_requests_sent', 'order', '', results.filter((r) => r.sent).map((r) => r.order_id).join(', ') || 'none sent');
   return json({ ok: true, delay_hours: reviewDelayHours(env), checked: due.length, sent: results.filter((r) => r.sent).length, results });
 }
 

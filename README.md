@@ -30,13 +30,16 @@ admin creates order + proof ──► proof email ──► /proof/<token> ─�
 | `POST /api/reorder-request` | The `/reorder/` page: organization, name, email, phone, previous order and notes (organization, email and a previous order or notes are required). Saved in D1 (`reorder_requests`, `migrations/0005_reorder_requests.sql`, created automatically on first use), emailed to sales@ with Reply-To the customer, and confirmed to the customer with an `RO-XXXXXXXX` reference. Same retry, attempt id and honeypot rules as the quote form. |
 | `/event-booth-bundles/` | Vendor and event booth bundles (tent, table cover, feather flag, banner kits). Each kit links the real product pages and shows the bought-separately total; "Quote this bundle" opens the quote form. No bundle discount is invented. |
 | `/feeds/google-products.xml` | Google Merchant Center product feed (RSS 2.0, `g:` namespace), one item per SKU in `functions/_lib/catalog.js`, built with the pages. Submit `https://getseensignsco.com/feeds/google-products.xml` as a scheduled fetch in Merchant Center; each item also carries free shipping to each of the 48 contiguous states with the same handling and transit days as its product page's schema, which overrides Merchant Center's account shipping for that item. Feed photos are the page photos minus the infographics and pack price cards; photos with the promo bar along the bottom go out as cropped copies in `/assets/img/feed/` (made by the build). Returns stay set in Merchant Center. |
-| `/admin/` | Private page for the owner (asks for `ADMIN_TOKEN`): create an order + proof, send a new proof, add tracking. |
+| `/admin/` | Private dashboard for the shop. Overview (counts, paid revenue, what needs a reply or a proof), orders list, one order (items, proof, messages, tracking, delivered, review request), email signups (with a CSV download), and quote requests. When `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `ADMIN_EMAILS` are set, Cloudflare Access signs the owner in: the page shows that email and a logout link and does not ask for a token. The bearer `ADMIN_TOKEN` still works on every admin API, for scripts and for bots that pass Access with a service token. If the Access variables are unset, the page asks for the token, same as before. |
 | `POST /api/admin/orders` | Create an order and proof, email the proof link. Returns the proof link. |
-| `GET /api/admin/email-signups` | Latest 500 footer signups; `?no_code=1` lists only those whose welcome went out without a 10% code. |
+| `GET /api/admin/email-signups` | Latest 500 footer signups; `?no_code=1` lists only those whose welcome went out without a 10% code. `?format=csv` downloads those same rows. |
 | `GET /api/admin/reorder-requests` | Latest reorder requests; `?needs_attention=1` lists only those whose shop email did not go out. |
 | `GET /api/admin/quote-requests` | Latest 100 quote requests from the site form; `?needs_attention=1` lists only those whose shop email did not go out. |
-| `GET /api/admin/orders`, `GET /api/admin/orders/<id>` | List orders; full detail with the evidence record and a dispute evidence packet. |
-| `POST /api/admin/orders/<id>/proof` | Add a new proof version (after a revision request) and email it. |
+| `GET /api/admin/session` | Who is signed in. `{auth:"access", email}` or `{auth:"token", email:null}`. |
+| `GET /api/admin/overview` | Counts by status, paid revenue this week / this month / all time (America/Chicago), orders that need a proof, a reply, payment, or tracking, recent email signups, and how many quote requests are waiting. |
+| `GET /api/admin/orders`, `GET /api/admin/orders/<id>` | List orders (`q`, `status`, `from`, `to`, `sort`, `dir`, `limit`); full detail with the evidence record and a dispute evidence packet. `status=delivered` is a shipped order with a delivery time recorded; `status=shipped` is shipped and not delivered yet. |
+| `POST /api/admin/orders/<id>/proof` | Add a new proof version (for an order that needs a proof, or after a revision) and email it. JSON `{proof_image_url, proof_note?}` still works. Multipart field `file` (PNG, JPEG, WebP, GIF or PDF, 20 MB, up to 6) stores the file and sends the proof in one call. |
+| `POST /api/admin/orders/<id>/proof-file` | Store one proof file and return its public URL (`proof_image_url`). Same bearer token. Multipart field `file`. |
 | `POST /api/admin/orders/<id>/tracking` | Add carrier + tracking number (paid orders), mark shipped, email the customer. |
 | `POST /api/admin/orders/<id>/review-request` | Send one order's thank-you and review email right now (the manual override; normally use the 24-hour flow below). Shipped orders only. Refuses a second send unless the body is `{"force": true}`. Orders placed on Etsy are not in this system; Etsy asks those buyers for a review itself. |
 | `POST /api/admin/orders/<id>/delivered` | Record that the package was delivered (shipped orders only). Sends nothing. Optional body `{"delivered_at": "2026-11-05T16:30:00Z"}` to use the carrier's delivery time; the first time recorded is kept. The review email becomes due 24 hours later. |
@@ -50,14 +53,14 @@ admin creates order + proof ──► proof email ──► /proof/<token> ─�
 | `GET /api/admin/proof-approvals/<ref or token>` | One approval record: status, ship-to, notes, approval time, IP, user agent, shop email status and the link. |
 
 The token in `/proof/<token>` and `/order/<token>` is 256 random bits per order. The pages are `noindex`,
-never cached, and the admin endpoints answer 401 without the bearer token (and 503 if `ADMIN_TOKEN` is unset or shorter than 16 characters).
+never cached. Admin endpoints answer 401 without a bearer token (and 503 if `ADMIN_TOKEN` is unset or shorter than 16 characters). When `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are both set, a request is also allowed when its `Cf-Access-Jwt-Assertion` header is a valid Access JWT for an email in `ADMIN_EMAILS`. If those two variables are unset, the JWT is ignored and only the bearer token is checked.
 
 ### Self-serve orders: proof first, then pay
 
 A customer can start an order from any product page (or from the Shop page): they pick the options and quantity from the prices already on the page, choose how the artwork happens (open the designer with those options, upload a logo, or "rather have us design it"), and give their name, email, phone, date and notes. Nothing is charged.
 
 1. `POST /api/order-request` (or a designer proof request, `POST /api/design-proof`, when the design maps to a priced option) saves the request and the files (see `src/README.md`, "Turn on the Pages Function"), creates the order in D1 with status `awaiting_proof` (the order number is the `GS-XXXXXXXX` reference the customer was given), emails `sales@getseensignsco.com` through Brevo, and emails the customer a confirmation: reference, the free proof within 12 hours (7 days a week, 3 revisions), and that nothing is charged or printed until they approve the proof and pay from their proof link. Their `/order/<token>` page says "We are making your proof".
-2. In `/admin/` the order shows as **needs proof**. Click it, paste the link to the proof image and send. The customer gets the proof email, approves on `/proof/<token>` and pays through Stripe Checkout, exactly as for orders created by hand. `GET /api/admin/orders/<id>` also returns what the customer sent (phone, date, notes, files).
+2. In `/admin/` the order shows as **needs proof**. Click it, choose the proof file (or paste a link) and send. The customer gets the proof email with the image, approves on `/proof/<token>` and pays through Stripe Checkout, exactly as for orders created by hand. `GET /api/admin/orders/<id>` also returns what the customer sent (phone, date, notes, files).
 3. **Prices.** The browser sends only a SKU and a quantity. The server looks every SKU up in `functions/_lib/catalog.js` (the saved Stripe prices) and ignores any amount, name or total in the request. Only the SKUs in `assets/order/catalog.json` can be ordered; the shipping line cannot. Every other SKU in `catalog.js` is on the site. Canopy tents start at the $599 Standard tier, which is the frame, printed top and valance (`tent-standard`), then $849 with a back wall and $1,459 for the full kit. The premium tent line (Premium $1,099 each, Elite $1,849 each, minimum 6) is quote only: it is the `quote_line` block of the canopy product in `seo_products.py`, has no SKU in `catalog.js` and no Stripe price, and its button opens `/quote` with the product, quantity and notes prefilled (`assets/site.js` reads `?product=`, `?quantity=`, `?size=` and `?details=`). The aluminum safety signs page also sells a 12x18 5-pack in .080 heavy duty at $209 (`safety-12x18-5-080`).
 4. **Where the choices come from.** `src/order_catalog.py` maps each product page's options to a SKU. The build reads each price from `seo_products.py` and **stops** if a SKU's amount in `catalog.js` differs, an offer string is missing, a priced offer on a page has no SKU, or a designer price row has no SKU. It writes `assets/order/catalog.json`, which the panel and the endpoint both read. To add or change a priced option: change Etsy, then `seo_products.py`, then `order_catalog.py` and `catalog.js`, then rebuild.
 5. **Upload only.** Challenge coins, Custom Patches and the Trade Show Booth Kit have no designer, so they offer upload or "rather have us design it". The designer's table throw has a third style, the fitted closed-back cover (6 ft $159, 8 ft $179); it reuses the 3-sided front panel size and 3D shape and its print spec rows are marked `UX_DEFAULT` until the printer's fitted template is added.
@@ -113,15 +116,26 @@ Table `proof_approvals` (`migrations/0006_proof_approvals.sql`, also created aut
    | `STRIPE_SECRET_KEY` | Secret key (`sk_live_...` for Production, `sk_test_...` for Preview) from the **Get Seen Signs** Stripe account |
    | `STRIPE_WEBHOOK_SECRET` | The `whsec_...` signing secret of the webhook endpoint below (live and test endpoints have different ones) |
    | `BREVO_API_KEY` | Brevo API key (SMTP & API → API keys) |
-   | `ADMIN_TOKEN` | A long random string you choose (at least 16 characters; 32+ recommended). Anyone with it can create orders and add tracking. |
+   | `ADMIN_TOKEN` | A long random string you choose (at least 16 characters; 32+ recommended). Anyone with it can create orders and add tracking. Still required for scripts and service-token bots. The dashboard does not ask for it when Access sign-in is configured. |
+   | `CF_ACCESS_TEAM_DOMAIN` | Optional. The Cloudflare Access team name: the label in `https://<team>.cloudflareaccess.com`, or that full host. Leave unset (and leave `CF_ACCESS_AUD` unset) to keep token-only sign-in. |
+   | `CF_ACCESS_AUD` | Optional. The Access application's AUD tag. Both this and `CF_ACCESS_TEAM_DOMAIN` must be set or neither is used. The JWT is verified against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`. |
+   | `ADMIN_EMAILS` | Optional. Comma-separated emails allowed to open the dashboard with Access, for example `sales@getseensignsco.com`. Matched to the JWT `email` claim, ignoring case. Does nothing until the two Access variables are set. |
 
    Optional: `REVIEW_URL` (a public `https://` review page, for example a Google review link) adds a "Leave a review" button to the review-request email; without it the email asks the customer to reply instead. `REVIEW_DELAY_HOURS` (default 24, up to 720) sets how long after delivery the review email becomes due. `REMINDER_DELAY_HOURS` (default 72, up to 720) sets how long a proof can wait before the one reminder. `SITE_URL` (`https://getseensignsco.com`) overrides the host used in links. `BREVO_SIGNUP_LIST_ID` (a Brevo list id number) turns on the signup list sync. `SIGNUP_PROMO_CODE` (the Stripe promotion code customers type, once it is approved and created) puts the 10% code in the signup welcome email. Redeploy after changing variables.
+
+   **Access in front of `/admin/`.** In Cloudflare Zero Trust, put Access on `/admin` and `/api/admin` (humans: only `sales@getseensignsco.com`; bots: an Access service token, and they still send `Authorization: Bearer <ADMIN_TOKEN>`). Then set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `ADMIN_EMAILS` as secrets and redeploy. The dashboard reads the `Cf-Access-Jwt-Assertion` header Cloudflare adds, checks it against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, and shows the email plus a link to `/cdn-cgi/access/logout`. Leave the three variables unset and nothing about Access changes: the page asks for the token. Do not put the AUD tag, the token, or the emails list in this repo.
 3. **Stripe** (Get Seen Signs account):
    - Developers → Webhooks → *Add endpoint*: **`https://getseensignsco.com/api/stripe-webhook`**
    - Events: **`checkout.session.completed`**, **`checkout.session.async_payment_succeeded`**, **`charge.dispute.created`**. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
    - Settings → Public details → *Terms of service* = `https://getseensignsco.com/terms` (and Privacy `https://getseensignsco.com/privacy`). Checkout is created with the "agree to terms" box required, and Stripe refuses to create it until a Terms URL is saved.
    - Stripe Tax stays on (Alabama registration). Checkout is created with `automatic_tax` on, US-only shipping address, and automatic capture.
 4. **Brevo.** Verify the sender `sales@getseensignsco.com` (or the whole domain with DKIM/DMARC) under Senders, Domains & Dedicated IPs. Mail is sent as **Get Seen Signs <sales@getseensignsco.com>**.
+5. **Proof image bucket (for uploads from `/admin/`).** Pasting an https link still works without this. Uploading a file needs it.
+
+   1. R2 → Create bucket. Name: **`gss-proofs`**. Leave it private: do not enable public access or the r2.dev URL. No lifecycle rule (old proof URLs have to keep working for the approval record).
+   2. Workers & Pages → **getseensigns** → Settings → Bindings → Add → R2 bucket. Variable name: **`ORDER_PROOFS`**. Bucket: **`gss-proofs`**. Add it for Production, and for Preview too if a preview deployment should upload. This is not the designer's `PROOFS` bucket. Do not point `ORDER_PROOFS` at that bucket, and do not rename that binding.
+   3. Do not add a real `wrangler.toml` to this repo. A file with that name would become the source of truth for the Pages project and could replace the dashboard bindings, including `PROOFS` and `DB`. `wrangler.example.toml` shows `ORDER_PROOFS` only for a local `wrangler pages dev`.
+   4. Bindings take effect on the next deployment. Create the bucket and the binding **before** merging if the first deploy should accept uploads. A merge to `main` deploys by itself: `.github/workflows/deploy-cloudflare-pages.yml` runs on every push to `main` (a commit that only touches `.design-dev/` or `.github/` does not) and can still be started by hand with **Run workflow**. If the binding is added after that deploy, run the workflow by hand once so the new deployment picks it up. Until then, upload answers 503 with the binding name, and paste-a-link still works. The deploy token does not need new R2 permissions; the Function uses the binding.
 
 Nothing is stored in this repo except code: keys live only in Cloudflare. `wrangler.example.toml` shows the binding for local runs; it is not named `wrangler.toml` on purpose, because a real one would take over the Pages project's dashboard settings (including the designer's `PROOFS` bucket).
 
@@ -154,7 +168,48 @@ curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/tracking \
   -d '{"carrier":"UPS","tracking_number":"1Z999AA10123456784"}'
 ```
 
-The proof image must be a public `https` link to a png, jpeg, webp or gif (20 MB max). It is downloaded once when the proof is created to fix its hash.
+A pasted proof image must be a public `https` link to a png, jpeg, webp, gif or pdf (20 MB max). It is downloaded once when the proof is created to fix its hash. An uploaded file is checked by its magic bytes (not the browser's type), stored in the `gss-proofs` bucket, and served from this site at `/proof-files/<unguessable id>/<order number>.<ext>` with the matching content type and a long public cache. That path does not list anything. The proof page and the proof email use that URL.
+
+### Messages, customer files, and video proofs
+
+The proof page and the order page share one message thread. The customer is signed in by the same token already in that link. The shop replies from `/admin/` (section 4) with the bearer token. Messages are rows in D1 (`order_messages`: order id, author `customer` or `admin`, body, attachments list, created at). Customer posts are limited to 2000 characters and 8 an hour per order. Every message is stored as text and escaped in the page and in the email.
+
+- Admin post: Brevo emails the customer from sales@getseensignsco.com with a link back to `/proof/<token>`.
+- Customer post: Brevo emails sales@getseensignsco.com, Reply-To the customer.
+
+Files (logo, art, reference, short video) are attached to a message or kept on the order. Allowed types are checked by magic bytes: PNG, JPEG, WebP, GIF, PDF, SVG, AI, EPS (50 MB) and MP4, MOV, WebM (100 MB). SVG, PDF, AI, and EPS are downloaded, never shown inline. Raster art shows its pixel size and, when the line item states a size (a 3x6 banner, an 18x24 sign), an estimated dpi. Under 150 dpi is flagged.
+
+Bytes go in the same private bucket `gss-proofs` (binding `ORDER_PROOFS`) under `order-uploads/<128-bit id>`, separate from `order-proofs/`. A file id by itself is not enough to download it: the request needs the order token or the admin bearer token, and the response sends `X-Content-Type-Options: nosniff`. Nothing is listed.
+
+Pages Functions reject a request body over 100 MB, and buffering a 100 MB video would also exhaust the isolate. Uploads are sent in 8 MB parts (R2 requires at least 5 MB for every part but the last) through the binding. No new R2 API token. One file of 8 MB or less can also be attached from the form with JavaScript off.
+
+An admin can attach an MP4 or WebM walkaround to a proof (`proof_video_id` on the proof call, after uploading it) or to a message. The proof page plays it with `<video controls playsinline>`. The email links to it. There is no Cloudflare Stream.
+
+```bash
+# Customer, from the proof link. JSON start, then one raw PUT per part, then complete.
+curl -X POST https://getseensignsco.com/api/orders/$TOKEN/uploads \
+  -H 'Content-Type: application/json' \
+  -d '{"filename":"logo.png","bytes":12000,"role":"art"}'
+
+# Admin message. file_ids come back from the upload complete call.
+curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/messages \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"body":"Here is a walkaround of the proof.","file_ids":["<file id>"]}'
+```
+
+Table `order_messages` and the file tables are in `migrations/0007_order_messages.sql` and are also created on first use. No new binding and no new environment variable: this uses `DB`, `ORDER_PROOFS`, `BREVO_API_KEY`, and `ADMIN_TOKEN`. Apply the migration with `wrangler d1 execute` if you do not want to wait for the first request. A merge to `main` deploys by itself (the workflow runs on every push to `main` that changes the site). The binding has to exist before that deploy if the first request should accept uploads; paste-a-link proofs keep working without it.
+
+```bash
+# One call: upload the file and email the proof.
+curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/proof \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -F "file=@proof.png" -F "proof_note=Please check the phone number"
+
+# Or store the file, then send with the URL it returns (the JSON call above).
+curl -X POST https://getseensignsco.com/api/admin/orders/GS-XXXXXXXX/proof-file \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -F "file=@proof.png"
+```
 
 ### Run a test order
 
@@ -183,4 +238,4 @@ It does not run on every push. On GitHub, open Actions, choose "Browser suite (m
 
 ### Not in Phase 1
 
-Uploading proof files from the admin page (use a link), sales-tax collection outside Alabama (Stripe Tax is only registered there), refunds and cancellations (do those in Stripe), automatic submission of dispute evidence, and per-line shipping rates (shipping is free to the lower 48 or a manual `shipping` line).
+Sales-tax collection outside Alabama (Stripe Tax is only registered there), refunds and cancellations (do those in Stripe), automatic submission of dispute evidence, and per-line shipping rates (shipping is free to the lower 48 or a manual `shipping` line).

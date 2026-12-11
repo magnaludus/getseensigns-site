@@ -4,6 +4,7 @@
 import { esc, money, SHOP_EMAIL, SHOP_PHONE, SHOP_PHONE_TEL } from './util.js';
 import { CONSENT_TEXT, MAX_FREE_REVISIONS, STATUS_LABELS } from './orders.js';
 import { APPROVE_TEXT, US_STATES, isPdf, shipToLines } from './proof-approvals.js';
+import { customerFilePath, dpiText } from './order-files.js';
 
 const EXTRA_CSS = `
 .ord{max-width:940px;margin:0 auto;padding:54px 20px 84px}
@@ -55,6 +56,18 @@ const EXTRA_CSS = `
 @media (max-width:640px){.ord .grid2,.ord .grid3{grid-template-columns:1fr}}
 .checks{margin:0;padding-left:22px;font-size:17px;line-height:1.6}
 .addr{font-size:17px;line-height:1.5;margin:0}
+.thread{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.msg{border:2px solid var(--ink);border-radius:12px;padding:12px 14px;background:var(--paper)}
+.msg-admin{background:#fff}
+.msg .who{font-family:var(--hd);font-weight:800;text-transform:uppercase;letter-spacing:.04em;font-size:14px;margin:0 0 6px}
+.msg .said{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.attach{display:grid;gap:8px;margin-top:10px}
+.attach img{max-width:100%;height:auto;border:2px solid var(--ink);border-radius:10px;background:#fff}
+.proof-video{display:block;width:100%;height:auto;max-height:70vh;background:#14161A;border-radius:12px;border:2px solid var(--ink);margin:0 0 8px}
+.ord input[type=file]{font:500 16px/1.4 var(--bd);max-width:100%}
+.ord progress{width:100%;height:1.25rem;accent-color:var(--ink)}
+.dpi-low{font-weight:800}
+@media (max-width:640px){.ord{padding:28px 14px 64px}.ord h1{font-size:40px}.ocard{padding:16px}}
 `;
 
 const NAV = `<a class="skip" href="#main">Skip to content</a>
@@ -82,7 +95,9 @@ const FOOT = `<footer class="foot">
   <div class="wrap legal"><p>&copy; <span id="yr">2026</span> Get Seen Signs.</p></div>
 </footer>`;
 
-export function shell({ title, body, refresh }) {
+const THREAD_SCRIPTS = ['/assets/order/upload.js', '/assets/order/thread.js'];
+
+export function shell({ title, body, refresh, scripts }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -98,7 +113,7 @@ export function shell({ title, body, refresh }) {
 <link rel="preload" href="/assets/fonts/barlow-condensed-900.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/assets/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/style.css">
-<style>${EXTRA_CSS}</style>
+<style>${EXTRA_CSS}</style>${scripts && scripts.length ? '\n' + scripts.map((src) => '<script src="' + esc(src) + '" defer></script>').join('\n') : ''}
 </head>
 <body>
 ${NAV}
@@ -128,13 +143,94 @@ function summary(items, order) {
 <p class="fine">Sales tax is added at checkout where required.${hasShipping ? '' : ' Shipping to the lower 48 states is free.'}</p>`;
 }
 
+function proofFileView(f, i, total) {
+  const href = esc(f.url);
+  const pdf = f.content_type === 'application/pdf' || isPdf(f.url);
+  if (pdf) {
+    const label = total > 1 ? 'Open proof ' + (i + 1) + ' of ' + total + ' (PDF)' : 'Open your proof (PDF)';
+    return `<div class="row-btns"><a class="btn btn-y" href="${href}" target="_blank" rel="noopener noreferrer">${esc(label)}</a></div>`;
+  }
+  return `<a href="${href}" target="_blank" rel="noopener noreferrer"><img src="${href}" alt="Proof image ${i + 1} of ${total}" loading="${i ? 'lazy' : 'eager'}"></a>`;
+}
+
 function proofImages(proof) {
-  return `<div class="proofs">${proof.files
-    .map((f, i) => `<a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(f.url)}" alt="Proof image ${i + 1} of ${proof.files.length}" loading="${i ? 'lazy' : 'eager'}"></a>`)
-    .join('')}</div>`;
+  return `<div class="proofs">${proof.files.map((f, i) => proofFileView(f, i, proof.files.length)).join('')}</div>`;
 }
 
 const alertBox = (kind, text) => (text ? `<div class="alert ${kind}" role="${kind === 'bad' ? 'alert' : 'status'}">${esc(text)}</div>` : '');
+
+function fileHref(file, token) {
+  return esc(customerFilePath(file.id, token));
+}
+
+function dpiLine(file) {
+  const text = dpiText(file);
+  if (!text) return '';
+  return `<p class="fine${file.low_dpi ? ' dpi-low' : ''}">${esc(text)}</p>`;
+}
+
+function videoPlayer(file, token, eager) {
+  const href = fileHref(file, token);
+  return `<video controls playsinline preload="${eager ? 'metadata' : 'none'}"${eager ? '' : ' loading="lazy"'} width="640" height="360" class="proof-video" src="${href}" aria-label="Video about your proof"><p><a href="${href}">Download ${esc(file.filename)}</a>. This video has no captions.</p></video>`;
+}
+
+function proofVideoCard(videos, token) {
+  if (!videos || !videos.length) return '';
+  return `<section class="ocard" id="proof-videos" aria-labelledby="video-h"><h2 id="video-h">Video about your proof</h2>${videos
+    .map((v, i) => videoPlayer(v, token, i === 0))
+    .join('')}<p class="fine">These videos have no captions. The note with your proof, and the messages below, say what they show.</p></section>`;
+}
+
+function attachmentView(file, token, videoIds) {
+  const href = fileHref(file, token);
+  if (videoIds.has(file.id)) return `<p><a href="#proof-videos">Play ${esc(file.filename)} with your proof</a></p>`;
+  if ((file.ext === 'mp4' || file.ext === 'webm') && file.author !== 'admin') return videoPlayer(file, token, false) + `<p class="fine"><a href="${href}">Download ${esc(file.filename)}</a></p>`;
+  if (file.ext === 'png' || file.ext === 'jpg' || file.ext === 'webp' || file.ext === 'gif') {
+    const w = Number(file.width) || 1;
+    const h = Number(file.height) || 1;
+    return `<a href="${href}"><img src="${href}" alt="${esc(file.filename)}" width="${w}" height="${h}" loading="lazy"></a>${dpiLine(file)}`;
+  }
+  return `<p><a href="${href}" download="${esc(file.filename)}">${esc(file.filename)}</a></p>${dpiLine(file)}`;
+}
+
+function threadSection(order, opts) {
+  const o = opts || {};
+  const messages = o.messages || [];
+  const files = o.files || [];
+  const videoIds = new Set((o.videos || []).map((v) => v.id));
+  const used = new Set(videoIds);
+  for (const m of messages) for (const f of m.attachments || []) used.add(f.id);
+  const loose = files.filter((f) => !used.has(f.id) && f.author === 'customer');
+  const list = messages.length
+    ? `<ol class="thread">${messages
+        .map((m) => {
+          const who = m.author === 'admin' ? 'Get Seen Signs' : 'You';
+          const filesHtml = (m.attachments || []).map((f) => attachmentView(f, order.token, videoIds)).join('');
+          return `<li class="msg${m.author === 'admin' ? ' msg-admin' : ''}"><p class="who">${who} <span class="fine">${esc(fmtDate(m.created_at))}</span></p>${m.body ? `<p class="said">${esc(m.body)}</p>` : ''}${filesHtml ? `<div class="attach">${filesHtml}</div>` : ''}</li>`;
+        })
+        .join('')}</ol>`
+    : '<p class="fine">No messages yet. Write below and we will reply by email.</p>';
+  const looseHtml = loose.length
+    ? `<div class="attach"><p class="who">Files on this order</p>${loose.map((f) => attachmentView(f, order.token, videoIds)).join('')}</div>`
+    : '';
+  const action = o.threadAction || '/proof/' + order.token;
+  return `<section class="ocard" id="messages" aria-labelledby="msg-h"><h2 id="msg-h">Messages</h2>
+${alertBox('bad', o.threadError)}${alertBox('ok', o.threadNotice)}
+${list}
+${looseHtml}
+<form id="message-form" method="post" action="${esc(action)}" enctype="multipart/form-data" aria-labelledby="msg-h" data-upload="${esc('/api/orders/' + order.token + '/uploads')}">
+<input type="hidden" name="action" value="message">
+<label for="message-body">Message<textarea id="message-body" name="body" maxlength="2000" aria-describedby="message-help">${esc(o.threadBody || '')}</textarea></label>
+<p class="fine" id="message-help">2000 characters at most. Write a message, attach a file, or both.</p>
+<label for="message-file">Logo, art, or a short video<input id="message-file" name="file" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.svg,.ai,.eps,.mp4,.mov,.webm,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,application/pdf,video/mp4,video/quicktime,video/webm" aria-describedby="message-file-help"></label>
+<p class="fine" id="message-file-help">PNG, JPEG, WebP, GIF, PDF, SVG, AI, or EPS up to 50 MB. MP4, MOV, or WebM up to 100 MB. Large files upload in parts.</p>
+<div id="message-progress-wrap" hidden><label for="message-progress">Upload progress</label><progress id="message-progress" max="1" value="0"></progress></div>
+<p id="message-status" class="fine" role="status"></p>
+<div class="row-btns"><button class="btn btn-y" type="submit">Send message</button></div>
+</form>
+<noscript><p class="fine">Without JavaScript, one file up to 8 MB can be attached. Larger files need the uploader on this page.</p></noscript>
+</section>`;
+}
 
 function consentLabel() {
   return esc(CONSENT_TEXT).replace('Terms of Service', '<a href="/terms" target="_blank" rel="noopener">Terms of Service</a>');
@@ -155,6 +251,7 @@ export function proofPage(bundle, opts) {
 <p class="lead">Please check every detail: spelling, wording, phone numbers, colors, layout, size and quantity. What you approve is what we print.${proof.version > 1 ? ' This is revision ' + esc(proof.version - 1) + ' of your proof.' : ''}</p>
 ${alertBox('bad', o.error)}${alertBox('ok', o.notice)}
 <section class="ocard" aria-label="Proof">${proofImages(proof)}${proof.note ? `<p class="fine">${esc(proof.note)}</p>` : ''}</section>
+${proofVideoCard(o.videos, order.token)}
 <section class="ocard" aria-label="Order summary"><h2>Your order</h2>${summary(items, order)}</section>
 <section class="ocard" aria-labelledby="approve-h"><h2 id="approve-h">Approve this proof</h2>
 <form method="post" action="/proof/${esc(order.token)}">
@@ -192,7 +289,10 @@ ${alertBox('bad', o.error)}
 ${proof ? `<section class="ocard" aria-label="Approved proof">${proofImages(proof)}</section>` : ''}
 <div class="row-btns"><a class="btn btn-y" href="/order/${esc(order.token)}">${order.status === 'approved' ? 'Go to payment' : 'View order status'}</a></div>`;
   }
-  return shell({ title: 'Review your proof', body });
+  o.threadAction = '/proof/' + order.token;
+  if (!(order.status === 'proof_sent' && proof)) body += proofVideoCard(o.videos, order.token);
+  body += threadSection(order, o);
+  return shell({ title: 'Review your proof', body, scripts: THREAD_SCRIPTS });
 }
 
 export function orderPage(bundle, opts) {
@@ -233,7 +333,8 @@ ${pay}${ship}
 <section class="ocard" aria-label="Order summary"><h2>Your order</h2>${summary(items, order)}${order.amount_total_cents != null ? `<p class="fine">Paid in full: ${esc(money(order.amount_total_cents))} including sales tax${order.amount_tax_cents ? ' of ' + esc(money(order.amount_tax_cents)) : ''}.</p>` : ''}</section>
 <div class="row-btns">${order.status === 'proof_sent' ? `<a class="btn btn-y" href="/proof/${esc(order.token)}">Review your proof</a>` : approval ? `<a class="btn btn-line" href="/proof/${esc(order.token)}">View approved proof</a>` : ''}</div>
 <p class="fine">Questions? Call <a href="tel:${SHOP_PHONE_TEL}">${SHOP_PHONE}</a> or <a href="/contact">send us a message</a>.</p>`;
-  return shell({ title: 'Order status', body, refresh: confirming ? 6 : 0 });
+  o.threadAction = '/order/' + order.token;
+  return shell({ title: 'Order status', body: body + proofVideoCard(o.videos, order.token) + threadSection(order, o), refresh: confirming ? 6 : 0, scripts: THREAD_SCRIPTS });
 }
 
 export function messagePage(title, text) {

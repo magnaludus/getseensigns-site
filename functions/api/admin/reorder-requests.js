@@ -6,15 +6,24 @@
 import { guarded } from '../../_lib/admin.js';
 import { getDb, all } from '../../_lib/db.js';
 import { json } from '../../_lib/util.js';
+import { FOLLOW_STATUSES, metaArchived, metaColumns, metaNotArchived } from '../../_lib/admin-work.js';
 
+// Follow-up: each row also has follow_status (new, quoted, won, lost), quoted_cents and archived_at from record_meta.
+// ?status=new|quoted|won|lost filters on it. Archived rows are left out unless ?archived=1, which lists only them.
 export async function listHandler(request, env) {
   const db = await getDb(env);
-  const onlyOpen = new URL(request.url).searchParams.get('needs_attention') === '1';
-  const where = onlyOpen ? " WHERE shop_email != 'sent'" : '';
+  const params = new URL(request.url).searchParams;
+  const conds = [params.get('archived') === '1' ? metaArchived('reorder', 'reorder_requests.ref') : metaNotArchived('reorder', 'reorder_requests.ref')];
+  if (params.get('needs_attention') === '1') conds.push("shop_email != 'sent'");
+  const status = params.get('status') || '';
+  if (status) {
+    if (!FOLLOW_STATUSES.includes(status)) return json({ ok: false, error: 'status must be new, quoted, won or lost' }, 400);
+    conds.push("COALESCE((SELECT m.status FROM record_meta m WHERE m.kind = 'reorder' AND m.ref = reorder_requests.ref), 'new') = ?");
+  }
   const rows = await all(
     db,
-    'SELECT ref, created_at, status, org_name, customer_name, customer_email, phone, previous_order, notes, shop_email, customer_email_status, email_error FROM reorder_requests' + where + ' ORDER BY created_at DESC LIMIT 100',
-    []
+    'SELECT ref, created_at, status, org_name, customer_name, customer_email, phone, previous_order, notes, shop_email, customer_email_status, email_error, ' + metaColumns('reorder', 'reorder_requests.ref') + ' FROM reorder_requests WHERE ' + conds.join(' AND ') + ' ORDER BY created_at DESC LIMIT 100',
+    status ? [status] : []
   );
   return json({ ok: true, requests: rows });
 }
