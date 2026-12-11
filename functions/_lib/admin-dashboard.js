@@ -1,4 +1,6 @@
 // Read models for the shop dashboard: overview counts, the orders list, and paid revenue.
+// Archived orders (a row in order_archive) are left out of every count, list and revenue total. The orders
+// list shows them only when asked with ?archived=1.
 // Week and month boundaries are America/Chicago (the shop is in Alabama), Monday 00:00 for the week
 // and the 1st 00:00 for the month, through `now`.
 
@@ -18,6 +20,11 @@ const SORTS = {
   customer: 'o.customer_name',
 };
 
+// SQL for "this order is not archived", with the orders table aliased as o (or the alias given).
+export function notArchived(alias) {
+  return 'NOT EXISTS (SELECT 1 FROM order_archive a WHERE a.order_id = ' + (alias || 'o') + '.id)';
+}
+
 const WEEKDAYS = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 const LIST_SELECT = `
@@ -35,7 +42,8 @@ const LIST_SELECT = `
   ) AS last_activity,
   (
     SELECT created_at FROM emails WHERE order_id = o.id AND kind = 'delivered' ORDER BY id LIMIT 1
-  ) AS delivered_at
+  ) AS delivered_at,
+  (SELECT archived_at FROM order_archive WHERE order_id = o.id) AS archived_at
 `;
 
 export function zonedParts(date, timeZone) {
@@ -140,6 +148,7 @@ function publicOrder(row) {
     paid_at: row.paid_at,
     last_activity: row.last_activity,
     delivered_at: row.delivered_at || null,
+    archived_at: row.archived_at || null,
     product: productLabel(row.line_items_json),
   };
 }
@@ -153,6 +162,9 @@ export function orderListQuery(url) {
   const params = url.searchParams;
   const where = [];
   const bound = [];
+  const archived = (params.get('archived') || '').trim();
+  if (archived && archived !== '1') return { error: 'archived must be 1 or left out' };
+  where.push(archived === '1' ? 'NOT (' + notArchived('o') + ')' : notArchived('o'));
   const status = (params.get('status') || '').trim();
   if (status && !STATUS_SET.has(status)) return { error: 'status must be a known order status' };
   if (status === 'delivered') {
@@ -206,13 +218,14 @@ export async function listOrders(db, request) {
     match_count: Number(counted && counted.n) || 0,
     sort: parsed.sort,
     dir: parsed.dir,
+    archived: new URL(request.url).searchParams.get('archived') === '1',
   };
 }
 
 async function sumPaid(db, fromIso, toIso) {
   const row = await one(
     db,
-    "SELECT COALESCE(SUM(COALESCE(amount_total_cents, subtotal_cents)), 0) AS cents FROM orders WHERE paid_at IS NOT NULL AND paid_at != '' AND paid_at >= ? AND paid_at <= ?",
+    "SELECT COALESCE(SUM(COALESCE(amount_total_cents, subtotal_cents)), 0) AS cents FROM orders o WHERE paid_at IS NOT NULL AND paid_at != '' AND paid_at >= ? AND paid_at <= ? AND " + notArchived('o'),
     [fromIso, toIso]
   );
   return Number(row && row.cents) || 0;
@@ -233,16 +246,16 @@ export async function dashboardOverview(db, now) {
   const instant = now instanceof Date ? now : new Date();
   const stamp = instant.toISOString();
   const periods = periodStarts(instant);
-  const grouped = await all(db, 'SELECT status, COUNT(*) AS n FROM orders GROUP BY status', []);
+  const grouped = await all(db, 'SELECT status, COUNT(*) AS n FROM orders o WHERE ' + notArchived('o') + ' GROUP BY status', []);
   const counts = { awaiting_proof: 0, proof_sent: 0, revision_requested: 0, approved: 0, paid: 0, shipped: 0, delivered: 0 };
   for (const row of grouped) if (row.status in counts) counts[row.status] = Number(row.n) || 0;
-  const deliveredRow = await one(db, "SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'shipped' AND EXISTS (SELECT 1 FROM emails e WHERE e.order_id = o.id AND e.kind = 'delivered')", []);
+  const deliveredRow = await one(db, "SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'shipped' AND EXISTS (SELECT 1 FROM emails e WHERE e.order_id = o.id AND e.kind = 'delivered') AND " + notArchived('o'), []);
   counts.delivered = Number(deliveredRow && deliveredRow.n) || 0;
   counts.shipped = Math.max(0, counts.shipped - counts.delivered);
 
   const newRows = await all(
     db,
-    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'awaiting_proof' AND NOT EXISTS (SELECT 1 FROM proofs p WHERE p.order_id = o.id) ORDER BY o.created_at LIMIT 25",
+    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'awaiting_proof' AND NOT EXISTS (SELECT 1 FROM proofs p WHERE p.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
   const replyRows = await all(
@@ -250,23 +263,24 @@ export async function dashboardOverview(db, now) {
     `SELECT o.id, o.customer_name, o.customer_email, o.status, m.created_at AS created_at, m.body, o.line_items_json
      FROM orders o
      JOIN order_messages m ON m.id = (SELECT id FROM order_messages WHERE order_id = o.id ORDER BY created_at DESC, id DESC LIMIT 1)
-     WHERE m.author = 'customer'
+     WHERE m.author = 'customer' AND ${notArchived('o')}
      ORDER BY m.created_at LIMIT 25`,
     []
   );
   const approvedRows = await all(
     db,
-    "SELECT id, customer_name, customer_email, status, created_at, line_items_json FROM orders WHERE status = 'approved' ORDER BY created_at LIMIT 25",
+    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'approved' AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
   const untrackedRows = await all(
     db,
-    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) ORDER BY o.created_at LIMIT 25",
+    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
   const signups = await all(db, 'SELECT email, created_at, source, welcome_status, promo_code FROM email_signups ORDER BY created_at DESC LIMIT 8', []);
   const quoteTotal = await one(db, 'SELECT COUNT(*) AS n FROM quote_requests', []);
   const quoteOpen = await one(db, "SELECT COUNT(*) AS n FROM quote_requests WHERE shop_email != 'sent'", []);
+  const archivedRow = await one(db, 'SELECT COUNT(*) AS n FROM order_archive', []);
   const earliest = '1970-01-01T00:00:00.000Z';
 
   return {
@@ -288,6 +302,7 @@ export async function dashboardOverview(db, now) {
       paid_no_tracking: untrackedRows.map(actionRow),
     },
     recent_signups: signups,
+    archived_orders: Number(archivedRow && archivedRow.n) || 0,
     quote_requests: { total: Number(quoteTotal && quoteTotal.n) || 0, needs_attention: Number(quoteOpen && quoteOpen.n) || 0 },
   };
 }
