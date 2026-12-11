@@ -120,3 +120,10 @@
 @media (prefers-reduced-motion:reduce){
   .adm-body .btn:hover{transform:none}
 }
+.adm-click{cursor:pointer}
+.adm-click:hover th,.adm-click:hover td{background:rgba(255,209,0,.08)}
+.adm-pre-wrap{white-space:pre-wrap}
+.adm-archive{margin:12px 0}
+.adm-archive.is-archived{border-color:#FFD100;background:rgba(255,209,0,.08)}
+.adm-danger{border-color:#FF8A80;color:#FF8A80}
+.adm-danger:hover{background:#FF8A80;color:#14161A}

@@ -69,6 +69,13 @@ export const MESSAGE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS order_upload_parts (upload_id TEXT NOT NULL, part_number INTEGER NOT NULL, etag TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (upload_id, part_number))`,
 ];
 
+// Orders hidden from the dashboard (test orders and the like). One row per archived order; restoring deletes the row.
+// Archived orders stay in the database with every proof, payment and approval record. Kept apart from `orders` so no
+// ALTER TABLE is needed. The same statement is in migrations/0008_order_archive.sql.
+export const ARCHIVE_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS order_archive (order_id TEXT PRIMARY KEY, archived_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')`,
+];
+
 let ready = new WeakSet();
 
 export function resetSchemaCache() {
@@ -79,7 +86,7 @@ export async function getDb(env) {
   const db = env && env.DB;
   if (!db) throw new Error('D1 binding DB is missing');
   if (!ready.has(db)) {
-    for (const sql of SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA)) {
+    for (const sql of SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA, ARCHIVE_SCHEMA)) {
       try {
         await db.prepare(sql).run();
       } catch (err) {

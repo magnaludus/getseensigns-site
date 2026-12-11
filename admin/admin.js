@@ -109,7 +109,7 @@
   function markNav(path) {
     document.querySelectorAll('.adm-nav a').forEach(function (link) {
       var route = link.getAttribute('data-route');
-      var on = path === route || (route === '/orders' && path.indexOf('/orders/') === 0);
+      var on = path === route || (route === '/orders' && path.indexOf('/orders/') === 0) || (route === '/quotes' && path.indexOf('/quotes/') === 0);
       if (on) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
@@ -227,6 +227,12 @@
       el('span', { text: 'Quote requests' + (quotes.needs_attention ? ' · ' + quotes.needs_attention + ' not emailed' : '') }),
     ]));
     view.appendChild(stats);
+    if (data.archived_orders) {
+      view.appendChild(el('p', { class: 'adm-help' }, [
+        document.createTextNode(data.archived_orders + (data.archived_orders === 1 ? ' archived order is' : ' archived orders are') + ' left out of these numbers. '),
+        el('a', { href: '#/orders?archived=1', text: 'See archived orders' }),
+      ]));
+    }
     var revenue = data.revenue || {};
     view.appendChild(el('h2', { text: 'Paid' }));
     view.appendChild(el('div', { class: 'adm-money' }, [
@@ -288,7 +294,7 @@
 
   function ordersHash(params) {
     var q = new URLSearchParams();
-    ['q', 'status', 'from', 'to', 'sort', 'dir'].forEach(function (key) {
+    ['q', 'status', 'from', 'to', 'archived', 'sort', 'dir'].forEach(function (key) {
       var value = params.get(key);
       if (!value) return;
       if (key === 'sort' && value === 'created' && (params.get('dir') || 'desc') === 'desc') return;
@@ -303,7 +309,10 @@
     document.title = 'Orders | Get Seen Signs';
     clearView();
     var view = $('view');
-    view.appendChild(el('h1', { text: 'Orders' }));
+    view.appendChild(el('h1', { text: params.get('archived') === '1' ? 'Archived orders' : 'Orders' }));
+    view.appendChild(el('p', { class: 'adm-help', text: params.get('archived') === '1'
+      ? 'Archived orders are hidden from the dashboard, counts and revenue. Open one to restore it.'
+      : 'Archived orders (test orders and the like) are hidden here and left out of the counts and revenue.' }));
     var form = el('form', { class: 'adm-filters' });
     var search = el('input', { type: 'search', name: 'q', value: params.get('q') || '', placeholder: 'Name, email, order, product' });
     var status = el('select', { name: 'status' });
@@ -341,12 +350,15 @@
     form.appendChild(el('label', { text: 'From' }, [el('input', { type: 'date', name: 'from', value: params.get('from') || '' })]));
     form.appendChild(el('label', { text: 'To' }, [el('input', { type: 'date', name: 'to', value: params.get('to') || '' })]));
     form.appendChild(el('label', { text: 'Sort' }, [sort]));
+    var showArchived = el('input', { type: 'checkbox', id: 'o-archived', name: 'archived', value: '1' });
+    showArchived.checked = params.get('archived') === '1';
+    form.appendChild(el('label', { class: 'adm-check', for: 'o-archived' }, [showArchived, 'Archived orders only']));
     form.appendChild(el('button', { class: 'btn btn-y btn-sm', type: 'submit', text: 'Apply' }));
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       var next = new URLSearchParams();
       var fields = new FormData(form);
-      ['q', 'status', 'from', 'to'].forEach(function (key) {
+      ['q', 'status', 'from', 'to', 'archived'].forEach(function (key) {
         var value = String(fields.get(key) || '').trim();
         if (value) next.set(key, value);
       });
@@ -383,7 +395,7 @@
         ['Customer', (o.customer_name || '') + (o.customer_name && o.customer_email ? ' · ' : '') + (o.customer_email || '')],
         ['Activity', when(o.last_activity || o.updated_at)],
         ['Total', money(o.total_cents != null ? o.total_cents : o.subtotal_cents)],
-        ['Status', statusText(o)],
+        ['Status', statusText(o) + (o.archived_at ? ' · Archived' : '')],
         ['Product', o.product || ''],
       ].forEach(function (cell) {
         tr.appendChild(el('td', { 'data-label': cell[0], text: cell[1] }));
@@ -394,6 +406,18 @@
     wrap.appendChild(table);
     view.appendChild(wrap);
     view.appendChild($('create-card'));
+    if (prefill) {
+      $('c-email').value = prefill.email;
+      $('c-name').value = prefill.name;
+      $('c-note').value = '';
+      $('c-items').placeholder = prefill.note + '\n' + $('c-items').placeholder;
+      var box = $('create-card').querySelector('details');
+      if (box) box.open = true;
+      setStatus($('create-result'), prefill.note + '. Add the items and proof, then create the order.', false);
+      prefill = null;
+      $('c-items').focus();
+      return;
+    }
     takeFocus();
   }
 
@@ -451,6 +475,7 @@
     var shipping = order.shipping || {};
     var customer = shipping.customer || {};
     box.appendChild(el('h1', { text: order.id || 'Order' }));
+    box.appendChild(archiveBar(order.id, data));
     box.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: statusText({ status: order.status, delivered_at: (data.emails || []).some(function (mail) { return mail.kind === 'delivered'; }) ? 'yes' : '' }) })]));
     var dl = el('dl', { class: 'adm-dl' });
     addDef(dl, 'Name', order.customer_name);
@@ -513,6 +538,51 @@
       var details = el('details', {}, [el('summary', { text: 'Payment evidence' }), el('pre', { class: 'adm-pre', text: data.evidence_packet })]);
       box.appendChild(details);
     }
+  }
+
+  function archiveBar(id, data) {
+    var bar = el('div', { class: 'adm-card adm-archive' + (data.archived ? ' is-archived' : '') });
+    var out = el('p', { class: 'adm-status', role: 'status' });
+    if (data.archived) {
+      bar.appendChild(el('p', {}, [el('b', { text: 'Archived ' + when(data.archived.archived_at) + '.' }), document.createTextNode(' Hidden from the dashboard, counts and revenue. Nothing was deleted.')]));
+      var restore = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: 'Restore to orders' });
+      restore.addEventListener('click', function () {
+        restore.disabled = true;
+        api('POST', '/api/admin/orders/' + encodeURIComponent(id) + '/archive', { archived: false }).then(function () {
+          return loadDetail(id);
+        }).catch(function (err) { restore.disabled = false; setStatus(out, err.message, true); });
+      });
+      var actions = el('div', { class: 'adm-actions' }, [restore]);
+      if (data.can_delete) {
+        var del = el('button', { type: 'button', class: 'btn btn-line btn-sm adm-danger', text: 'Delete for good' });
+        del.addEventListener('click', function () {
+          var typed = window.prompt('Delete ' + id + ' for good?\n\nThis removes the order, its proofs, messages and files. It cannot be undone.\n\nType the order number to confirm:');
+          if (typed == null) return;
+          if (typed.trim().toUpperCase() !== id) { setStatus(out, 'The order number did not match. Nothing was deleted.', true); return; }
+          del.disabled = true;
+          setStatus(out, 'Deleting…', false);
+          api('DELETE', '/api/admin/orders/' + encodeURIComponent(id), { confirm: typed.trim() }).then(function () {
+            go('#/orders?archived=1');
+          }).catch(function (err) { del.disabled = false; setStatus(out, err.message, true); });
+        });
+        actions.appendChild(del);
+      } else {
+        bar.appendChild(el('p', { class: 'adm-help', text: 'This order was approved or paid, so its records are kept as payment evidence. It stays archived and cannot be deleted.' }));
+      }
+      bar.appendChild(actions);
+    } else {
+      var archive = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: 'Archive (hide test order)' });
+      archive.addEventListener('click', function () {
+        if (!window.confirm('Archive ' + id + '?\n\nIt will be hidden from the orders list, counts and revenue. Nothing is deleted or emailed, and you can restore it any time.')) return;
+        archive.disabled = true;
+        api('POST', '/api/admin/orders/' + encodeURIComponent(id) + '/archive', { archived: true }).then(function () {
+          return loadDetail(id);
+        }).catch(function (err) { archive.disabled = false; setStatus(out, err.message, true); });
+      });
+      bar.appendChild(el('div', { class: 'adm-actions' }, [archive]));
+    }
+    bar.appendChild(out);
+    return bar;
   }
 
   function showDetail(id) {
@@ -623,18 +693,75 @@
       if (row.quantity) product += ' · qty ' + row.quantity;
       if (row.size) product += ' · ' + row.size;
       if (row.needed_by) product += ' · by ' + row.needed_by;
-      body.appendChild(el('tr', {}, [
-        el('th', { scope: 'row', text: row.ref }),
+      var href = '#/quotes/' + encodeURIComponent(row.ref);
+      var tr = el('tr', { class: 'adm-click' }, [
+        el('th', { scope: 'row' }, [el('a', { href: href, text: row.ref })]),
         el('td', { 'data-label': 'When', text: when(row.created_at) }),
         el('td', { 'data-label': 'Customer', text: (row.customer_name || '') + (row.customer_email ? ' · ' + row.customer_email : '') }),
         el('td', { 'data-label': 'Product', text: product }),
         el('td', { 'data-label': 'Details', text: row.details || '' }),
         el('td', { 'data-label': 'Shop email', text: shopEmailLabel(row.shop_email) }),
-      ]));
+      ]);
+      tr.addEventListener('click', function (event) {
+        if (event.target.closest && event.target.closest('a')) return;
+        location.hash = href;
+      });
+      body.appendChild(tr);
     });
     table.appendChild(body);
     wrap.appendChild(table);
     view.appendChild(wrap);
+    takeFocus();
+  }
+
+  var prefill = null;
+
+  function renderQuoteDetail(q) {
+    document.title = q.ref + ' | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('p', {}, [el('a', { href: '#/quotes', text: 'All quote requests' })]));
+    view.appendChild(el('h1', { text: 'Quote request ' + q.ref }));
+    view.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: shopEmailLabel(q.shop_email) + ' to the shop' })]));
+    var card = el('section', { class: 'adm-card' });
+    var dl = el('dl', { class: 'adm-dl' });
+    addDef(dl, 'Received', when(q.created_at));
+    addDef(dl, 'Name', q.customer_name);
+    addDef(dl, 'Email', q.customer_email);
+    addDef(dl, 'Product', q.product);
+    addDef(dl, 'Quantity', q.quantity);
+    addDef(dl, 'Size', q.size);
+    addDef(dl, 'Needed by', q.needed_by);
+    addDef(dl, 'Confirmation to customer', q.customer_email_status === 'sent' ? 'Sent' : (q.customer_email_status || ''));
+    card.appendChild(dl);
+    card.appendChild(el('h2', { text: 'Details' }));
+    card.appendChild(el('p', { class: 'adm-pre-wrap', text: q.details || 'No details given.' }));
+    if (q.email_error) card.appendChild(el('p', { class: 'adm-help bad', text: 'Email problem: ' + q.email_error }));
+    var actions = el('div', { class: 'adm-actions' });
+    function copyButton(label, text) {
+      var button = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: label });
+      button.addEventListener('click', function () {
+        var done = function () { setStatus($('view-status'), label.replace(/^Copy /, '') + ' copied.', false); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { window.prompt('Copy this:', text); });
+        else window.prompt('Copy this:', text);
+      });
+      return button;
+    }
+    if (q.customer_email) {
+      actions.appendChild(copyButton('Copy email address', q.customer_email));
+      var hi = 'Subject: Your Get Seen Signs quote ' + q.ref + (q.product ? ' (' + q.product + ')' : '') + '\n\nHi ' + (q.customer_name ? q.customer_name.split(' ')[0] : 'there') + ',\n\nThanks for your quote request for ' + (q.product || 'your order') + (q.quantity ? ' (qty ' + q.quantity + ')' : '') + '.\n\n';
+      actions.appendChild(copyButton('Copy reply start', hi));
+    }
+    var start = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: 'Start an order for this customer' });
+    start.addEventListener('click', function () {
+      var note = [q.product, q.quantity ? 'qty ' + q.quantity : '', q.size].filter(Boolean).join(', ');
+      prefill = { email: q.customer_email || '', name: q.customer_name || '', note: 'From quote ' + q.ref + (note ? ': ' + note : '') };
+      go('#/orders');
+    });
+    actions.appendChild(start);
+    card.appendChild(actions);
+    card.appendChild(el('p', { class: 'adm-help', text: 'Copy the email and the reply start into a new email from sales@getseensignsco.com. Start an order opens the new order form with the name and email filled in.' }));
+    view.appendChild(card);
     takeFocus();
   }
 
@@ -646,6 +773,7 @@
     pendingFocus = pathChanged;
     markNav(parsed.path);
     var orderMatch = /^\/orders\/([^/]+)$/.exec(parsed.path);
+    var quoteMatch = /^\/quotes\/([^/]+)$/.exec(parsed.path);
     if (parsed.path === '/' || parsed.path === '/overview') {
       setStatus($('view-status'), 'Loading overview…', false);
       api('GET', '/api/admin/overview').then(renderOverview).catch(function (err) { setStatus($('view-status'), err.message, true); });
@@ -664,6 +792,12 @@
         setStatus($('view-status'), '', false);
         renderSignups(data.signups || []);
       }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else if (quoteMatch) {
+      setStatus($('view-status'), 'Loading quote request…', false);
+      api('GET', '/api/admin/quote-requests/' + encodeURIComponent(decodeURIComponent(quoteMatch[1]))).then(function (data) {
+        setStatus($('view-status'), '', false);
+        renderQuoteDetail(data.request || {});
+      }).catch(function (err) { clearView(); setStatus($('view-status'), err.message, true); });
     } else if (parsed.path === '/quotes') {
       setStatus($('view-status'), 'Loading quote requests…', false);
       var open = parsed.params.get('needs_attention') === '1' ? '?needs_attention=1' : '';
