@@ -19,22 +19,28 @@ export async function detailHandler(request, env, now, context) {
   const db = await getDb(env);
   const order = await getOrderById(db, context.params.id);
   if (!order) return json({ ok: false, error: 'order not found' }, 404);
-  const bundle = await loadBundle(db, order);
-  const revisions = await all(db, 'SELECT * FROM revisions WHERE order_id = ? ORDER BY id', [order.id]);
-  const emails = await all(db, 'SELECT kind, to_email, status, error, created_at FROM emails WHERE order_id = ? ORDER BY id', [order.id]);
-  const disputes = await all(db, 'SELECT id, charge_id, payment_intent_id, amount_cents, currency, reason, status, evidence_due_by, logged_at FROM disputes WHERE order_id = ? ORDER BY logged_at', [order.id]);
-  const intake = await one(db, 'SELECT request_json, files_json, design_json, shop_email, customer_email_status FROM design_proof_requests WHERE ref = ?', [order.id]);
+  // Everything below depends only on the order, so ask D1 for it all at once instead of one query after another.
+  const [bundle, revisions, emails, disputes, intake, files, archive, messageRows, supplier, notes] = await Promise.all([
+    loadBundle(db, order),
+    all(db, 'SELECT * FROM revisions WHERE order_id = ? ORDER BY id', [order.id]),
+    all(db, 'SELECT kind, to_email, status, error, created_at FROM emails WHERE order_id = ? ORDER BY id', [order.id]),
+    all(db, 'SELECT id, charge_id, payment_intent_id, amount_cents, currency, reason, status, evidence_due_by, logged_at FROM disputes WHERE order_id = ? ORDER BY logged_at', [order.id]),
+    one(db, 'SELECT request_json, files_json, design_json, shop_email, customer_email_status FROM design_proof_requests WHERE ref = ?', [order.id]),
+    listOrderFiles(db, order.id),
+    one(db, 'SELECT archived_at, note FROM order_archive WHERE order_id = ?', [order.id]),
+    listOrderMessages(db, order.id),
+    getSupplier(db, order.id),
+    listNotes(db, 'order', order.id),
+  ]);
   const design = intake && intake.design_json ? JSON.parse(intake.design_json) : null;
   const designEnv = { catalog: catalog, fonts: catalog.fonts };
   const evidence = bundle.approval ? Object.assign(evidenceCore(bundle.approval), { record_hash: bundle.approval.record_hash, record_hash_valid: (await recordHashOf(bundle.approval)) === bundle.approval.record_hash }) : null;
-  const files = await listOrderFiles(db, order.id);
-  const archive = await one(db, 'SELECT archived_at, note FROM order_archive WHERE order_id = ?', [order.id]);
-  const messages = messageFiles(await listOrderMessages(db, order.id), files);
+  const messages = messageFiles(messageRows, files);
   return json({
     ok: true,
     archived: archive ? { archived_at: archive.archived_at, note: archive.note } : null,
-    supplier: await getSupplier(db, order.id),
-    notes: await listNotes(db, 'order', order.id),
+    supplier,
+    notes,
     can_delete: deleteBlock(order, bundle.approval, disputes, archive) === null,
     order: Object.assign({}, order, { line_items_json: undefined, items: bundle.items, shipping: order.shipping_json ? JSON.parse(order.shipping_json) : null, shipping_json: undefined }),
     proofs: bundle.proofs.map((p) => ({ version: p.version, files: p.files, proof_hash: p.proof_hash, note: p.note, created_at: p.created_at })),
