@@ -46,12 +46,22 @@
     return (n < 0 ? '-$' : '$') + (Math.abs(n) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  // The time zone this phone or computer is set to (like America/New_York). The server uses it for the week and
+  // month cut-offs on the overview and Money pages.
+  function deviceZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York';
+    } catch (err) {
+      return 'America/New_York';
+    }
+  }
+
   function when(iso) {
     if (!iso) return '';
     var d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
     return new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Chicago',
+      timeZoneName: 'short',
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -227,7 +237,7 @@
     clearView();
     var view = $('view');
     view.appendChild(el('h1', { text: 'Overview' }));
-    view.appendChild(el('p', { class: 'adm-help', text: 'Times are Central. A paid order is in production until it ships.' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Times are in your device\'s time zone. A paid order is in production until it ships.' }));
     var stats = el('div', { class: 'adm-stats' });
     COUNT_CARDS.forEach(function (card) {
       var count = data.counts && data.counts[card[0]];
@@ -1229,7 +1239,7 @@
     clearView();
     var view = $('view');
     view.appendChild(el('h1', { text: 'Money' }));
-    view.appendChild(el('p', { class: 'adm-help', text: 'Paid website orders by month, Central time. Archived orders are left out. Stripe fees are an estimate (2.9% + $0.30 per order). Profit is sales before tax, minus the supplier cost you entered on each order, minus Stripe fees. Etsy sales are not in here.' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Paid website orders by month, in your device\'s time zone. Archived orders are left out. Stripe fees are an estimate (2.9% + $0.30 per order). Profit is sales before tax, minus the supplier cost you entered on each order, minus Stripe fees. Etsy sales are not in here.' }));
     var t = data.total || {};
     view.appendChild(el('div', { class: 'adm-money' }, [
       el('div', {}, [el('strong', { text: money(t.net_sales_cents) }), el('span', { text: 'Sales before tax, 12 months' })]),
@@ -1239,7 +1249,7 @@
     if (t.orders_missing_cost) view.appendChild(el('p', { class: 'adm-help bad', text: t.orders_missing_cost + (t.orders_missing_cost === 1 ? ' paid order has' : ' paid orders have') + ' no supplier cost entered, so profit is shown too high. Add it under Supplier and cost on each order.' }));
     var download = el('button', { type: 'button', class: 'btn btn-y btn-sm', text: 'Download CSV for taxes' });
     download.addEventListener('click', function () {
-      fetch('/api/admin/money?format=csv', { headers: authHeaders() }).then(function (res) {
+      fetch('/api/admin/money?format=csv&tz=' + encodeURIComponent(deviceZone()), { headers: authHeaders() }).then(function (res) {
         if (!res.ok) throw new Error('Could not export.');
         return res.blob();
       }).then(function (blob) {
@@ -1288,7 +1298,7 @@
     var query = parsed.params.toString();
     var qs = query ? '?' + query : '';
     if (p === '/' || p === '/overview') {
-      load('overview', '/api/admin/overview', renderOverview);
+      load('overview', '/api/admin/overview?tz=' + encodeURIComponent(deviceZone()), renderOverview);
     } else if ((m = /^\/orders\/([^/]+)$/.exec(p))) {
       showDetail(decodeURIComponent(m[1]));
     } else if (p === '/orders') {
@@ -1320,7 +1330,7 @@
       if ($('top-search')) $('top-search').value = term;
       load('results', '/api/admin/search?q=' + encodeURIComponent(term), function (data) { renderSearch(term, data); });
     } else if (p === '/money') {
-      load('money', '/api/admin/money', renderMoney);
+      load('money', '/api/admin/money?tz=' + encodeURIComponent(deviceZone()), renderMoney);
     } else if (p === '/log') {
       load('activity log', '/api/admin/log', function (data) { renderLog(data.entries || []); });
     } else {

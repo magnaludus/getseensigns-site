@@ -101,12 +101,26 @@ export async function getDb(env) {
   const db = env && env.DB;
   if (!db) throw new Error('D1 binding DB is missing');
   if (!ready.has(db)) {
-    for (const sql of SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA, ARCHIVE_SCHEMA, WORK_SCHEMA)) {
+    const all = SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA, ARCHIVE_SCHEMA, WORK_SCHEMA);
+    // One round trip for every CREATE ... IF NOT EXISTS (37 statements). Sending them one by one cost a second or
+    // more on each cold start. If the batch is refused (D1 rejecting one trigger, say), fall back to one at a time.
+    let done = false;
+    if (typeof db.batch === 'function') {
       try {
-        await db.prepare(sql).run();
+        await db.batch(all.map((sql) => db.prepare(sql)));
+        done = true;
       } catch (err) {
-        if (/TRIGGER/.test(sql)) console.error('trigger not created: ' + err.message);
-        else throw err;
+        console.error('schema batch failed, running one by one: ' + err.message);
+      }
+    }
+    if (!done) {
+      for (const sql of all) {
+        try {
+          await db.prepare(sql).run();
+        } catch (err) {
+          if (/TRIGGER/.test(sql)) console.error('trigger not created: ' + err.message);
+          else throw err;
+        }
       }
     }
     ready.add(db);

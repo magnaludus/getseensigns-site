@@ -1,13 +1,31 @@
 // Read models for the shop dashboard: overview counts, the orders list, and paid revenue.
 // Archived orders (a row in order_archive) are left out of every count, list and revenue total. The orders
 // list shows them only when asked with ?archived=1.
-// Week and month boundaries are America/Chicago (the shop is in Alabama), Monday 00:00 for the week
+// Week and month boundaries are America/New_York (Scott's part of Alabama runs on Eastern time), Monday 00:00 for the week
 // and the 1st 00:00 for the month, through `now`.
 
 import { all, one } from './db.js';
 import { metaColumns, metaNotArchived } from './admin-work.js';
 
-export const DASHBOARD_ZONE = 'America/Chicago';
+export const DASHBOARD_ZONE = 'America/New_York';
+
+// The time zone the dashboard was asked to use (?tz=, sent by the browser from the device's own setting), or
+// DASHBOARD_ZONE when it is missing or not a real IANA zone name.
+export function zoneFrom(request) {
+  let tz = '';
+  try {
+    tz = (new URL(request.url).searchParams.get('tz') || '').trim();
+  } catch (_) {
+    tz = '';
+  }
+  if (!tz || tz.length > 64 || !/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/.test(tz)) return DASHBOARD_ZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch (_) {
+    return DASHBOARD_ZONE;
+  }
+}
 
 const STATUSES = ['awaiting_proof', 'proof_sent', 'revision_requested', 'approved', 'paid', 'shipped', 'delivered'];
 const STATUS_SET = new Set(STATUSES);
@@ -212,8 +230,10 @@ export async function listOrders(db, request) {
   const parsed = orderListQuery(new URL(request.url));
   if (parsed.error) return parsed;
   const whereSql = parsed.where.length ? ' WHERE ' + parsed.where.join(' AND ') : '';
-  const counted = await one(db, 'SELECT COUNT(*) AS n FROM orders o' + whereSql, parsed.params);
-  const rows = await all(db, 'SELECT ' + LIST_SELECT + ' FROM orders o' + whereSql + ' ORDER BY ' + parsed.orderBy + ' LIMIT ?', parsed.params.concat([parsed.limit]));
+  const [counted, rows] = await Promise.all([
+    one(db, 'SELECT COUNT(*) AS n FROM orders o' + whereSql, parsed.params),
+    all(db, 'SELECT ' + LIST_SELECT + ' FROM orders o' + whereSql + ' ORDER BY ' + parsed.orderBy + ' LIMIT ?', parsed.params.concat([parsed.limit])),
+  ]);
   return {
     orders: rows.map(publicOrder),
     match_count: Number(counted && counted.n) || 0,
@@ -243,23 +263,20 @@ function actionRow(row) {
   };
 }
 
-export async function dashboardOverview(db, now) {
+export async function dashboardOverview(db, now, timeZone) {
+  const zone = timeZone || DASHBOARD_ZONE;
   const instant = now instanceof Date ? now : new Date();
   const stamp = instant.toISOString();
-  const periods = periodStarts(instant);
-  const grouped = await all(db, 'SELECT status, COUNT(*) AS n FROM orders o WHERE ' + notArchived('o') + ' GROUP BY status', []);
-  const counts = { awaiting_proof: 0, proof_sent: 0, revision_requested: 0, approved: 0, paid: 0, shipped: 0, delivered: 0 };
-  for (const row of grouped) if (row.status in counts) counts[row.status] = Number(row.n) || 0;
-  const deliveredRow = await one(db, "SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'shipped' AND EXISTS (SELECT 1 FROM emails e WHERE e.order_id = o.id AND e.kind = 'delivered') AND " + notArchived('o'), []);
-  counts.delivered = Number(deliveredRow && deliveredRow.n) || 0;
-  counts.shipped = Math.max(0, counts.shipped - counts.delivered);
+  const periods = periodStarts(instant, zone);
+  const groupedP = all(db, 'SELECT status, COUNT(*) AS n FROM orders o WHERE ' + notArchived('o') + ' GROUP BY status', []);
+  const deliveredRowP = one(db, "SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'shipped' AND EXISTS (SELECT 1 FROM emails e WHERE e.order_id = o.id AND e.kind = 'delivered') AND " + notArchived('o'), []);
 
-  const newRows = await all(
+  const newRowsP = all(
     db,
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'awaiting_proof' AND NOT EXISTS (SELECT 1 FROM proofs p WHERE p.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
-  const replyRows = await all(
+  const replyRowsP = all(
     db,
     `SELECT o.id, o.customer_name, o.customer_email, o.status, m.created_at AS created_at, m.body, o.line_items_json
      FROM orders o
@@ -268,59 +285,70 @@ export async function dashboardOverview(db, now) {
      ORDER BY m.created_at LIMIT 25`,
     []
   );
-  const approvedRows = await all(
+  const approvedRowsP = all(
     db,
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'approved' AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
-  const untrackedRows = await all(
+  const untrackedRowsP = all(
     db,
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
-  const today = zonedParts(instant, DASHBOARD_ZONE);
+  const today = zonedParts(instant, zone);
   const todayIso = today.year + '-' + String(today.month).padStart(2, '0') + '-' + String(today.day).padStart(2, '0');
-  const lateRows = await all(
+  const lateRowsP = all(
     db,
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json, s.supplier, s.ship_by FROM orders o JOIN order_supplier s ON s.order_id = o.id WHERE o.status IN ('approved', 'paid') AND s.ship_by != '' AND s.ship_by < ? AND NOT EXISTS (SELECT 1 FROM shipments x WHERE x.order_id = o.id) AND " + notArchived('o') + ' ORDER BY s.ship_by LIMIT 25',
     [todayIso]
   );
-  const unsourcedRows = await all(
+  const unsourcedRowsP = all(
     db,
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM order_supplier s WHERE s.order_id = o.id AND s.supplier != '') AND " + notArchived('o') + ' ORDER BY o.created_at LIMIT 25',
     []
   );
-  const signups = await all(db, 'SELECT email, created_at, source, welcome_status, promo_code FROM email_signups ORDER BY created_at DESC LIMIT 8', []);
+  const signupsP = all(db, 'SELECT email, created_at, source, welcome_status, promo_code FROM email_signups ORDER BY created_at DESC LIMIT 8', []);
   const quoteLive = metaNotArchived('quote', 'quote_requests.ref');
-  const quoteTotal = await one(db, 'SELECT COUNT(*) AS n FROM quote_requests WHERE ' + quoteLive, []);
-  const quoteOpen = await one(db, "SELECT COUNT(*) AS n FROM quote_requests WHERE shop_email != 'sent' AND " + quoteLive, []);
+  const quoteTotalP = one(db, 'SELECT COUNT(*) AS n FROM quote_requests WHERE ' + quoteLive, []);
+  const quoteOpenP = one(db, "SELECT COUNT(*) AS n FROM quote_requests WHERE shop_email != 'sent' AND " + quoteLive, []);
   // Quotes still marked new (nobody answered) more than a day after they came in, and reorders still new.
   const dayAgo = new Date(instant.getTime() - 24 * 3600 * 1000).toISOString();
-  const waitingQuotes = await all(
+  const waitingQuotesP = all(
     db,
     'SELECT * FROM (SELECT ref, created_at, customer_name, customer_email, product, ' + metaColumns('quote', 'quote_requests.ref') + ' FROM quote_requests WHERE ' + quoteLive + ") WHERE follow_status = 'new' AND created_at <= ? ORDER BY created_at LIMIT 25",
     [dayAgo]
   );
-  const waitingReorders = await all(
+  const waitingReordersP = all(
     db,
     'SELECT * FROM (SELECT ref, created_at, customer_name, customer_email, org_name, ' + metaColumns('reorder', 'reorder_requests.ref') + ' FROM reorder_requests WHERE ' + metaNotArchived('reorder', 'reorder_requests.ref') + ") WHERE follow_status = 'new' ORDER BY created_at LIMIT 25",
     []
   );
-  const quoteStatus = await all(db, 'SELECT follow_status, COUNT(*) AS n FROM (SELECT ' + metaColumns('quote', 'quote_requests.ref') + ' FROM quote_requests WHERE ' + quoteLive + ') GROUP BY follow_status', []);
+  const quoteStatusP = all(db, 'SELECT follow_status, COUNT(*) AS n FROM (SELECT ' + metaColumns('quote', 'quote_requests.ref') + ' FROM quote_requests WHERE ' + quoteLive + ') GROUP BY follow_status', []);
+  const archivedRowP = one(db, 'SELECT COUNT(*) AS n FROM order_archive', []);
+  const earliest = '1970-01-01T00:00:00.000Z';
+  const weekP = sumPaid(db, periods.weekStart, stamp);
+  const monthP = sumPaid(db, periods.monthStart, stamp);
+  const allTimeP = sumPaid(db, earliest, stamp);
+  // Every query above is already running; wait for them together instead of one after another (one round trip
+  // each to D1, so 18 in a row took most of a second).
+  const [grouped, deliveredRow, newRows, replyRows, approvedRows, untrackedRows, lateRows, unsourcedRows, signups, quoteTotal, quoteOpen, waitingQuotes, waitingReorders, quoteStatus, archivedRow, weekCents, monthCents, allTimeCents] = await Promise.all([groupedP, deliveredRowP, newRowsP, replyRowsP, approvedRowsP, untrackedRowsP, lateRowsP, unsourcedRowsP, signupsP, quoteTotalP, quoteOpenP, waitingQuotesP, waitingReordersP, quoteStatusP, archivedRowP, weekP, monthP, allTimeP]);
+  const counts = { awaiting_proof: 0, proof_sent: 0, revision_requested: 0, approved: 0, paid: 0, shipped: 0, delivered: 0 };
+  for (const row of grouped) if (row.status in counts) counts[row.status] = Number(row.n) || 0;
+  counts.delivered = Number(deliveredRow && deliveredRow.n) || 0;
+  counts.shipped = Math.max(0, counts.shipped - counts.delivered);
   const byStatus = { new: 0, quoted: 0, won: 0, lost: 0 };
   for (const row of quoteStatus) if (row.follow_status in byStatus) byStatus[row.follow_status] = Number(row.n) || 0;
-  const archivedRow = await one(db, 'SELECT COUNT(*) AS n FROM order_archive', []);
-  const earliest = '1970-01-01T00:00:00.000Z';
+
 
   return {
     ok: true,
     generated_at: stamp,
-    timezone: DASHBOARD_ZONE,
+    timezone: zone,
     counts,
     revenue: {
-      week_cents: await sumPaid(db, periods.weekStart, stamp),
-      month_cents: await sumPaid(db, periods.monthStart, stamp),
-      all_time_cents: await sumPaid(db, earliest, stamp),
+      week_cents: weekCents,
+      month_cents: monthCents,
+      all_time_cents: allTimeCents,
       week_start: periods.weekStart,
       month_start: periods.monthStart,
     },
