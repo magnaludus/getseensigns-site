@@ -30,12 +30,14 @@ admin creates order + proof ──► proof email ──► /proof/<token> ─�
 | `POST /api/reorder-request` | The `/reorder/` page: organization, name, email, phone, previous order and notes (organization, email and a previous order or notes are required). Saved in D1 (`reorder_requests`, `migrations/0005_reorder_requests.sql`, created automatically on first use), emailed to sales@ with Reply-To the customer, and confirmed to the customer with an `RO-XXXXXXXX` reference. Same retry, attempt id and honeypot rules as the quote form. |
 | `/event-booth-bundles/` | Vendor and event booth bundles (tent, table cover, feather flag, banner kits). Each kit links the real product pages and shows the bought-separately total; "Quote this bundle" opens the quote form. No bundle discount is invented. |
 | `/feeds/google-products.xml` | Google Merchant Center product feed (RSS 2.0, `g:` namespace), one item per SKU in `functions/_lib/catalog.js`, built with the pages. Submit `https://getseensignsco.com/feeds/google-products.xml` as a scheduled fetch in Merchant Center; shipping (free, lower 48) is set in Merchant Center, not in the feed. |
-| `/admin/` | Private page for the owner (asks for `ADMIN_TOKEN`): create an order + proof, upload or link a proof image, add tracking. |
+| `/admin/` | Private dashboard for the shop. Overview (counts, paid revenue, what needs a reply or a proof), orders list, one order (items, proof, messages, tracking, delivered, review request), email signups (with a CSV download), and quote requests. When `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `ADMIN_EMAILS` are set, Cloudflare Access signs the owner in: the page shows that email and a logout link and does not ask for a token. The bearer `ADMIN_TOKEN` still works on every admin API, for scripts and for bots that pass Access with a service token. If the Access variables are unset, the page asks for the token, same as before. |
 | `POST /api/admin/orders` | Create an order and proof, email the proof link. Returns the proof link. |
-| `GET /api/admin/email-signups` | Latest 500 footer signups; `?no_code=1` lists only those whose welcome went out without a 10% code. |
+| `GET /api/admin/email-signups` | Latest 500 footer signups; `?no_code=1` lists only those whose welcome went out without a 10% code. `?format=csv` downloads those same rows. |
 | `GET /api/admin/reorder-requests` | Latest reorder requests; `?needs_attention=1` lists only those whose shop email did not go out. |
 | `GET /api/admin/quote-requests` | Latest 100 quote requests from the site form; `?needs_attention=1` lists only those whose shop email did not go out. |
-| `GET /api/admin/orders`, `GET /api/admin/orders/<id>` | List orders; full detail with the evidence record and a dispute evidence packet. |
+| `GET /api/admin/session` | Who is signed in. `{auth:"access", email}` or `{auth:"token", email:null}`. |
+| `GET /api/admin/overview` | Counts by status, paid revenue this week / this month / all time (America/Chicago), orders that need a proof, a reply, payment, or tracking, recent email signups, and how many quote requests are waiting. |
+| `GET /api/admin/orders`, `GET /api/admin/orders/<id>` | List orders (`q`, `status`, `from`, `to`, `sort`, `dir`, `limit`); full detail with the evidence record and a dispute evidence packet. `status=delivered` is a shipped order with a delivery time recorded; `status=shipped` is shipped and not delivered yet. |
 | `POST /api/admin/orders/<id>/proof` | Add a new proof version (for an order that needs a proof, or after a revision) and email it. JSON `{proof_image_url, proof_note?}` still works. Multipart field `file` (PNG, JPEG, WebP, GIF or PDF, 20 MB, up to 6) stores the file and sends the proof in one call. |
 | `POST /api/admin/orders/<id>/proof-file` | Store one proof file and return its public URL (`proof_image_url`). Same bearer token. Multipart field `file`. |
 | `POST /api/admin/orders/<id>/tracking` | Add carrier + tracking number (paid orders), mark shipped, email the customer. |
@@ -51,7 +53,7 @@ admin creates order + proof ──► proof email ──► /proof/<token> ─�
 | `GET /api/admin/proof-approvals/<ref or token>` | One approval record: status, ship-to, notes, approval time, IP, user agent, shop email status and the link. |
 
 The token in `/proof/<token>` and `/order/<token>` is 256 random bits per order. The pages are `noindex`,
-never cached, and the admin endpoints answer 401 without the bearer token (and 503 if `ADMIN_TOKEN` is unset or shorter than 16 characters).
+never cached. Admin endpoints answer 401 without a bearer token (and 503 if `ADMIN_TOKEN` is unset or shorter than 16 characters). When `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are both set, a request is also allowed when its `Cf-Access-Jwt-Assertion` header is a valid Access JWT for an email in `ADMIN_EMAILS`. If those two variables are unset, the JWT is ignored and only the bearer token is checked.
 
 ### Self-serve orders: proof first, then pay
 
@@ -114,9 +116,14 @@ Table `proof_approvals` (`migrations/0006_proof_approvals.sql`, also created aut
    | `STRIPE_SECRET_KEY` | Secret key (`sk_live_...` for Production, `sk_test_...` for Preview) from the **Get Seen Signs** Stripe account |
    | `STRIPE_WEBHOOK_SECRET` | The `whsec_...` signing secret of the webhook endpoint below (live and test endpoints have different ones) |
    | `BREVO_API_KEY` | Brevo API key (SMTP & API → API keys) |
-   | `ADMIN_TOKEN` | A long random string you choose (at least 16 characters; 32+ recommended). Anyone with it can create orders and add tracking. |
+   | `ADMIN_TOKEN` | A long random string you choose (at least 16 characters; 32+ recommended). Anyone with it can create orders and add tracking. Still required for scripts and service-token bots. The dashboard does not ask for it when Access sign-in is configured. |
+   | `CF_ACCESS_TEAM_DOMAIN` | Optional. The Cloudflare Access team name: the label in `https://<team>.cloudflareaccess.com`, or that full host. Leave unset (and leave `CF_ACCESS_AUD` unset) to keep token-only sign-in. |
+   | `CF_ACCESS_AUD` | Optional. The Access application's AUD tag. Both this and `CF_ACCESS_TEAM_DOMAIN` must be set or neither is used. The JWT is verified against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`. |
+   | `ADMIN_EMAILS` | Optional. Comma-separated emails allowed to open the dashboard with Access, for example `sales@getseensignsco.com`. Matched to the JWT `email` claim, ignoring case. Does nothing until the two Access variables are set. |
 
    Optional: `REVIEW_URL` (a public `https://` review page, for example a Google review link) adds a "Leave a review" button to the review-request email; without it the email asks the customer to reply instead. `REVIEW_DELAY_HOURS` (default 24, up to 720) sets how long after delivery the review email becomes due. `REMINDER_DELAY_HOURS` (default 72, up to 720) sets how long a proof can wait before the one reminder. `SITE_URL` (`https://getseensignsco.com`) overrides the host used in links. `BREVO_SIGNUP_LIST_ID` (a Brevo list id number) turns on the signup list sync. `SIGNUP_PROMO_CODE` (the Stripe promotion code customers type, once it is approved and created) puts the 10% code in the signup welcome email. Redeploy after changing variables.
+
+   **Access in front of `/admin/`.** In Cloudflare Zero Trust, put Access on `/admin` and `/api/admin` (humans: only `sales@getseensignsco.com`; bots: an Access service token, and they still send `Authorization: Bearer <ADMIN_TOKEN>`). Then set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, and `ADMIN_EMAILS` as secrets and redeploy. The dashboard reads the `Cf-Access-Jwt-Assertion` header Cloudflare adds, checks it against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, and shows the email plus a link to `/cdn-cgi/access/logout`. Leave the three variables unset and nothing about Access changes: the page asks for the token. Do not put the AUD tag, the token, or the emails list in this repo.
 3. **Stripe** (Get Seen Signs account):
    - Developers → Webhooks → *Add endpoint*: **`https://getseensignsco.com/api/stripe-webhook`**
    - Events: **`checkout.session.completed`**, **`checkout.session.async_payment_succeeded`**, **`charge.dispute.created`**. Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
