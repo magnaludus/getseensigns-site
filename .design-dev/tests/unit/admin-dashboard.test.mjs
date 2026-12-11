@@ -23,16 +23,16 @@ function order(row) {
   ).bind(row.id, row.token, row.email, row.name, row.status, row.items || ITEMS, row.subtotal, row.total, row.paid || null, row.created, row.updated || row.created).run());
 }
 
-test('week and month boundaries are Central time, Monday and the 1st', () => {
+test('week and month boundaries are Eastern time, Monday and the 1st', () => {
   assert.deepEqual(periodStarts(NOW), {
-    weekStart: '2026-10-26T05:00:00.000Z',
-    monthStart: '2026-10-01T05:00:00.000Z',
-    timeZone: 'America/Chicago',
+    weekStart: '2026-10-26T04:00:00.000Z',
+    monthStart: '2026-10-01T04:00:00.000Z',
+    timeZone: 'America/New_York',
   });
   assert.deepEqual(periodStarts(new Date('2026-01-15T18:00:00.000Z')), {
-    weekStart: '2026-01-12T06:00:00.000Z',
-    monthStart: '2026-01-01T06:00:00.000Z',
-    timeZone: 'America/Chicago',
+    weekStart: '2026-01-12T05:00:00.000Z',
+    monthStart: '2026-01-01T05:00:00.000Z',
+    timeZone: 'America/New_York',
   });
 });
 
@@ -133,4 +133,13 @@ test('email signups download as CSV and the JSON list is unchanged', async () =>
   const waitingText = await waiting.text();
   assert.match(waitingText, /fan@example.com/);
   assert.doesNotMatch(waitingText, /coded@example.com/);
+});
+
+test('the overview uses the device time zone sent as ?tz=, and falls back to Eastern for a missing or bad value', async () => {
+  const get = async (q) => (await overviewRoute.onRequestGet({ request: adminReq('GET', '/api/admin/overview' + q), env, now: NOW })).json();
+  assert.equal((await get('')).timezone, 'America/New_York');
+  assert.equal((await get('?tz=America%2FChicago')).timezone, 'America/Chicago');
+  assert.equal((await get('?tz=America%2FChicago')).revenue.week_start, '2026-10-26T05:00:00.000Z');
+  assert.equal((await get('?tz=Not%2FA_Zone')).timezone, 'America/New_York');
+  assert.equal((await get('?tz=%3Cscript%3E')).timezone, 'America/New_York');
 });

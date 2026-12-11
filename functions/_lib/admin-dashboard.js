@@ -1,13 +1,31 @@
 // Read models for the shop dashboard: overview counts, the orders list, and paid revenue.
 // Archived orders (a row in order_archive) are left out of every count, list and revenue total. The orders
 // list shows them only when asked with ?archived=1.
-// Week and month boundaries are America/Chicago (the shop is in Alabama), Monday 00:00 for the week
+// Week and month boundaries are America/New_York (Scott's part of Alabama runs on Eastern time), Monday 00:00 for the week
 // and the 1st 00:00 for the month, through `now`.
 
 import { all, one } from './db.js';
 import { metaColumns, metaNotArchived } from './admin-work.js';
 
-export const DASHBOARD_ZONE = 'America/Chicago';
+export const DASHBOARD_ZONE = 'America/New_York';
+
+// The time zone the dashboard was asked to use (?tz=, sent by the browser from the device's own setting), or
+// DASHBOARD_ZONE when it is missing or not a real IANA zone name.
+export function zoneFrom(request) {
+  let tz = '';
+  try {
+    tz = (new URL(request.url).searchParams.get('tz') || '').trim();
+  } catch (_) {
+    tz = '';
+  }
+  if (!tz || tz.length > 64 || !/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/.test(tz)) return DASHBOARD_ZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch (_) {
+    return DASHBOARD_ZONE;
+  }
+}
 
 const STATUSES = ['awaiting_proof', 'proof_sent', 'revision_requested', 'approved', 'paid', 'shipped', 'delivered'];
 const STATUS_SET = new Set(STATUSES);
@@ -245,10 +263,11 @@ function actionRow(row) {
   };
 }
 
-export async function dashboardOverview(db, now) {
+export async function dashboardOverview(db, now, timeZone) {
+  const zone = timeZone || DASHBOARD_ZONE;
   const instant = now instanceof Date ? now : new Date();
   const stamp = instant.toISOString();
-  const periods = periodStarts(instant);
+  const periods = periodStarts(instant, zone);
   const groupedP = all(db, 'SELECT status, COUNT(*) AS n FROM orders o WHERE ' + notArchived('o') + ' GROUP BY status', []);
   const deliveredRowP = one(db, "SELECT COUNT(*) AS n FROM orders o WHERE o.status = 'shipped' AND EXISTS (SELECT 1 FROM emails e WHERE e.order_id = o.id AND e.kind = 'delivered') AND " + notArchived('o'), []);
 
@@ -276,7 +295,7 @@ export async function dashboardOverview(db, now) {
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
-  const today = zonedParts(instant, DASHBOARD_ZONE);
+  const today = zonedParts(instant, zone);
   const todayIso = today.year + '-' + String(today.month).padStart(2, '0') + '-' + String(today.day).padStart(2, '0');
   const lateRowsP = all(
     db,
@@ -324,7 +343,7 @@ export async function dashboardOverview(db, now) {
   return {
     ok: true,
     generated_at: stamp,
-    timezone: DASHBOARD_ZONE,
+    timezone: zone,
     counts,
     revenue: {
       week_cents: weekCents,
