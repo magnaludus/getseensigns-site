@@ -656,7 +656,7 @@ dict(
 <p>Fits most cars, small SUVs and compact pickups, and any door with body lines that break up the flat area. The usual pick for a personal vehicle that doubles as the work truck.</p>
 <h3>18×24 in</h3>
 <p>For full-size pickups, cargo vans and SUVs with a large flat door panel. The bigger face lets you run larger letters, which is what makes a magnet readable from the next lane.</p>
-<p>Both sizes are $74 a pair, so choose by the door, not the price. When in doubt, go with the size that leaves a clean margin of flat steel all the way round.</p>
+<p>A 12×18 pair is $74. An 18×24 pair is $89. When in doubt, go with the size that leaves a clean margin of flat steel all the way round.</p>
 <h2>Will it stick to your vehicle?</h2>
 <p>Only to flat steel. Test the spot with a fridge magnet before you order. Many newer trucks use aluminum body panels, and fiberglass panels will not hold a magnet either. If your doors fail the fridge magnet test, a magnet is not the right product for that vehicle; a <a href="/vinyl-banners/">vinyl banner</a> at the job site or a pack of <a href="/bulk-campaign-signs/">yard signs</a> may do the job instead.</p>
 <h2>Design tips</h2>

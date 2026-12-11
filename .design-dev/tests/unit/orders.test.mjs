@@ -215,13 +215,30 @@ test('the catalog has well-formed Stripe prices', () => {
   assert.deepEqual(entries.filter(([, e]) => e.priceId === '').map(([sku]) => sku).sort(), [...PLACEHOLDER_PRICE_IDS].sort());
   for (const [sku, e] of entries) {
     assert.match(sku, /^[a-z0-9.-]+$/);
-    // every SKU has a saved Stripe Price unless it is listed as a placeholder (none today)
+    // every SKU has a saved Stripe Price unless it is listed as a placeholder
     if (PLACEHOLDER_PRICE_IDS.includes(sku)) assert.equal(e.priceId, '', sku);
     else assert.match(e.priceId, /^price_[A-Za-z0-9]{20,}$/, sku);
     assert.ok(Number.isInteger(e.amount) && e.amount >= 2400, sku);
   }
   assert.equal(CATALOG['banner-13oz-3x6'].amount, 5900);
   assert.equal(CATALOG['tent-full-kit'].amount, 145900);
+});
+
+test('an 18x24 car magnet pair is billed at $89 even with a live key; the 12x18 pair stays on its saved $74 Price', () => {
+  assert.match(resolveLineItem({ sku: 'magnet-18x24', quantity: 1, unit_amount_cents: 7400 }).error, /\$89/);
+  const big = resolveLineItem({ sku: 'magnet-18x24', quantity: 1 }).item;
+  const small = resolveLineItem({ sku: 'magnet-12x18', quantity: 1 }).item;
+  assert.equal(big.unit_amount_cents, 8900);
+  assert.equal(big.price_id, '');
+  assert.equal(small.unit_amount_cents, 7400);
+  const order = { id: 'GS-UNIT', customer_email: 'a@example.com' };
+  const approval = { id: 'EV-1', approved_at: NOW.toISOString(), proof_version: 1, proof_hash: 'h', terms_hash: 't' };
+  const live = new URLSearchParams(checkoutParams({ order, approval, items: [big, small], successUrl: 'https://x/s', cancelUrl: 'https://x/c', useCatalogPrices: true, now: NOW }));
+  assert.equal(live.get('line_items[0][price]'), null);
+  assert.equal(live.get('line_items[0][price_data][unit_amount]'), '8900');
+  assert.equal(live.get('line_items[0][price_data][product_data][name]'), 'Car Magnet Pair (18x24)');
+  assert.equal(live.get('line_items[1][price]'), CATALOG['magnet-12x18'].priceId);
+  assert.equal(live.get('line_items[1][price_data][unit_amount]'), null);
 });
 
 // ---------- proof page ----------

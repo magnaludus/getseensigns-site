@@ -3,7 +3,8 @@
 // Test-mode keys cannot see these live Price IDs, so stripe.js sends the same amount as price_data instead.
 // An entry with an empty priceId has no saved Stripe Price yet and is always sent as price_data (name and amount below).
 // Every such SKU must be listed in PLACEHOLDER_PRICE_IDS at the bottom; a unit test checks the two agree.
-// As of Nov 19, 2026 every SKU has a saved Stripe Price, so the list is empty.
+// magnet-18x24 has no saved Price at $89. Its old Price (price_1UV2AB67epULNprTZsekd4hP) is still $74,
+// so checkout sends price_data at the catalog amount. Paste a new Price id here once it exists in Stripe.
 
 export const TAX_CODE = 'txcd_20090028';
 export const SHIPPING_TAX_CODE = 'txcd_92010001';
@@ -49,7 +50,7 @@ export const CATALOG = {
   "retractable-33x81": { name: "Retractable Banner Stand (33x81)", priceId: "price_1UV27v67epULNprTW7jQ0QXF", amount: 10900 },
   "retractable-47x81": { name: "Retractable Banner Stand (47x81)", priceId: "price_1UV2AA67epULNprTNjTb4CNI", amount: 24900 },
   "magnet-12x18": { name: "Car Magnet Pair (12x18)", priceId: "price_1UV27w67epULNprTXi9jKaiP", amount: 7400 },
-  "magnet-18x24": { name: "Car Magnet Pair (18x24)", priceId: "price_1UV2AB67epULNprTZsekd4hP", amount: 7400 },
+  "magnet-18x24": { name: "Car Magnet Pair (18x24)", priceId: "", amount: 8900 },
   "re-coroplast": { name: "Real Estate Sign (18x24 coroplast)", priceId: "price_1UV27z67epULNprTOC41Z5e5", amount: 4400 },
   "re-aluminum": { name: "Real Estate Sign (18x24 aluminum)", priceId: "price_1UV2AD67epULNprTXjSlTja9", amount: 9900 },
   "re-rider": { name: "Real Estate Sign (6x24 rider add-on)", priceId: "price_1UV2AE67epULNprTKD2s4xRr", amount: 2400 },
@@ -97,6 +98,5 @@ export const CATALOG = {
 };
 
 // SKUs that still have no saved Stripe Price (empty priceId above). Add a SKU here while its price is a placeholder, remove it once the real price id is saved.
-// Nov 18, 2026: the fitted 6 ft cover dropped to $119 (its old saved price was $159) and three items are new. Create the four
-// prices in the live account, paste the ids above and empty this list.
-export const PLACEHOLDER_PRICE_IDS = [];
+// magnet-18x24 rose to $89. Its previous saved Price is still $74, so it stays here until a $89 Price is created and pasted above.
+export const PLACEHOLDER_PRICE_IDS = ["magnet-18x24"];
