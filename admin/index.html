@@ -20,6 +20,7 @@
   <header class="adm-top">
     <div class="adm-top-in">
       <a class="adm-logo" href="#/overview" aria-label="Get Seen Signs admin, overview"><img src="/assets/brand/getseen-wordmark-only-for-dark-bg.svg" alt="" width="150" height="58"></a>
+      <form id="top-search-form" class="adm-search" role="search"><label class="sr-only" for="top-search">Search everything</label><input type="search" id="top-search" placeholder="Search orders, quotes, customers" maxlength="80" autocomplete="off"></form>
       <p id="who" class="adm-who"></p>
     </div>
   </header>
@@ -27,8 +28,14 @@
     <nav class="adm-nav" aria-label="Dashboard">
       <a href="#/overview" data-route="/overview">Overview</a>
       <a href="#/orders" data-route="/orders">Orders</a>
-      <a href="#/signups" data-route="/signups">Signups</a>
       <a href="#/quotes" data-route="/quotes">Quotes</a>
+      <a href="#/reorders" data-route="/reorders">Reorders</a>
+      <a href="#/approvals" data-route="/approvals">Approvals</a>
+      <a href="#/followups" data-route="/followups">Follow-ups</a>
+      <a href="#/customers" data-route="/customers">Customers</a>
+      <a href="#/money" data-route="/money">Money</a>
+      <a href="#/signups" data-route="/signups">Signups</a>
+      <a href="#/log" data-route="/log">Activity log</a>
     </nav>
     <main id="main" class="adm-main">
       <p id="view-status" class="adm-status" role="status"></p>

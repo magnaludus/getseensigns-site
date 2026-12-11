@@ -109,7 +109,7 @@
   function markNav(path) {
     document.querySelectorAll('.adm-nav a').forEach(function (link) {
       var route = link.getAttribute('data-route');
-      var on = path === route || (route === '/orders' && path.indexOf('/orders/') === 0) || (route === '/quotes' && path.indexOf('/quotes/') === 0);
+      var on = path === route || path.indexOf(route + '/') === 0;
       if (on) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
@@ -207,6 +207,21 @@
     return card;
   }
 
+  function requestList(title, rows, path, empty) {
+    var card = el('section', { class: 'adm-card' }, [el('h2', { text: title })]);
+    if (!rows || !rows.length) {
+      card.appendChild(el('p', { class: 'adm-help', text: empty }));
+      return card;
+    }
+    rows.forEach(function (row) {
+      card.appendChild(el('a', { class: 'adm-action', href: '#' + path + '/' + encodeURIComponent(row.ref) }, [
+        el('b', { text: row.ref + ' · ' + when(row.created_at) }),
+        el('span', { text: [row.customer_name || row.customer_email, row.product].filter(Boolean).join(' — ') }),
+      ]));
+    });
+    return card;
+  }
+
   function renderOverview(data) {
     document.title = 'Overview | Get Seen Signs';
     clearView();
@@ -224,7 +239,7 @@
     var quotes = data.quote_requests || {};
     stats.appendChild(el('a', { class: 'adm-stat', href: '#/quotes' }, [
       el('strong', { text: String(quotes.total || 0) }),
-      el('span', { text: 'Quote requests' + (quotes.needs_attention ? ' · ' + quotes.needs_attention + ' not emailed' : '') }),
+      el('span', { text: 'Quote requests' + (quotes.by_status ? ' · ' + quotes.by_status.new + ' new, ' + quotes.by_status.won + ' won' : '') + (quotes.needs_attention ? ' · ' + quotes.needs_attention + ' not emailed' : '') }),
     ]));
     view.appendChild(stats);
     if (data.archived_orders) {
@@ -246,6 +261,10 @@
     split.appendChild(actionList('Messages waiting on a reply', needs.messages_awaiting_reply, 'No customer messages are waiting.'));
     split.appendChild(actionList('Approved, not paid', needs.approved_not_paid, 'No approved orders are waiting on payment.'));
     split.appendChild(actionList('Paid, no tracking', needs.paid_no_tracking, 'Every paid order has tracking, or none are paid yet.'));
+    split.appendChild(actionList('Supplier running late', needs.supplier_late, 'No supplier is past its ship-by date.'));
+    split.appendChild(actionList('Paid, not sent to a supplier', needs.paid_no_supplier, 'Every paid order has a supplier.'));
+    split.appendChild(requestList('Quotes not answered after a day', data.quotes_waiting, '/quotes', 'Every quote has been answered.'));
+    split.appendChild(requestList('New reorder requests', data.reorders_new, '/reorders', 'No new reorder requests.'));
     view.appendChild(split);
     var signupCard = el('section', { class: 'adm-card' }, [el('h2', { text: 'Recent email signups' })]);
     var signups = data.recent_signups || [];
@@ -475,11 +494,15 @@
     var shipping = order.shipping || {};
     var customer = shipping.customer || {};
     box.appendChild(el('h1', { text: order.id || 'Order' }));
+    box.appendChild(quickBar());
     box.appendChild(archiveBar(order.id, data));
     box.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: statusText({ status: order.status, delivered_at: (data.emails || []).some(function (mail) { return mail.kind === 'delivered'; }) ? 'yes' : '' }) })]));
     var dl = el('dl', { class: 'adm-dl' });
     addDef(dl, 'Name', order.customer_name);
-    addDef(dl, 'Email', order.customer_email);
+    if (order.customer_email) {
+      dl.appendChild(el('dt', { text: 'Email' }));
+      dl.appendChild(el('dd', {}, [el('a', { href: '#/customers/' + encodeURIComponent(order.customer_email.toLowerCase()), text: order.customer_email })]));
+    }
     addDef(dl, 'Phone', customer.phone || fields.phone || '');
     addDef(dl, 'Needed by', fields.eventDate || fields.needed_by || '');
     addDef(dl, 'Ship to', addressText(shipping));
@@ -594,6 +617,7 @@
     view.appendChild($('proof-card'));
     view.appendChild($('track-card'));
     view.appendChild($('thread-card'));
+    view.appendChild(el('div', { id: 'order-extra' }));
     $('p-order').value = id;
     $('t-order').value = id;
     if ($('m-order')) $('m-order').value = id;
@@ -611,11 +635,112 @@
     });
   }
 
-  function renderSignups(rows) {
+  // ----- shared bits for lists -----
+
+  var FOLLOW_LABEL = { new: 'New, not answered', quoted: 'Quoted', won: 'Won', lost: 'Lost' };
+
+  function table(caption, headers, rows, emptyText, captionId) {
+    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': captionId });
+    var t = el('table', { class: 'adm-table' });
+    t.appendChild(el('caption', { id: captionId, text: caption }));
+    t.appendChild(el('thead', {}, [el('tr', {}, headers.map(function (label) { return el('th', { scope: 'col', text: label }); }))]));
+    var body = el('tbody');
+    if (!rows.length) body.appendChild(el('tr', {}, [el('td', { colspan: String(headers.length), text: emptyText })]));
+    rows.forEach(function (tr) { body.appendChild(tr); });
+    t.appendChild(body);
+    wrap.appendChild(t);
+    return wrap;
+  }
+
+  function clickRow(href, cells) {
+    var tr = el('tr', { class: 'adm-click' }, cells);
+    tr.addEventListener('click', function (event) {
+      if (event.target.closest && event.target.closest('a,button,input,select')) return;
+      location.hash = href;
+    });
+    return tr;
+  }
+
+  function filterForm(fields, onApply) {
+    var form = el('form', { class: 'adm-filters' });
+    fields.forEach(function (f) { form.appendChild(f); });
+    form.appendChild(el('button', { class: 'btn btn-line btn-sm', type: 'submit', text: 'Apply' }));
+    form.addEventListener('submit', function (event) { event.preventDefault(); onApply(new FormData(form)); });
+    return form;
+  }
+
+  function checkbox(id, name, label, checked) {
+    var box = el('input', { type: 'checkbox', id: id, name: name, value: '1' });
+    box.checked = !!checked;
+    return el('label', { class: 'adm-check', for: id }, [box, label]);
+  }
+
+  function hashWith(base, data, keys) {
+    var q = new URLSearchParams();
+    keys.forEach(function (key) {
+      var value = String(data.get(key) || '').trim();
+      if (value) q.set(key, value);
+    });
+    var text = q.toString();
+    return base + (text ? '?' + text : '');
+  }
+
+  function copyButton(label, text) {
+    var button = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: label });
+    button.addEventListener('click', function () {
+      var done = function () { setStatus($('view-status'), label.replace(/^Copy /, '') + ' copied.', false); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { window.prompt('Copy this:', text); });
+      else window.prompt('Copy this:', text);
+    });
+    return button;
+  }
+
+  function notesCard(kind, ref, notes) {
+    var card = el('section', { class: 'adm-card', id: 'notes-card' }, [el('h2', { text: 'Private notes' })]);
+    card.appendChild(el('p', { class: 'adm-help', text: 'Only you see these. Customers never do.' }));
+    var form = el('form', { class: 'adm-grid' });
+    var area = el('textarea', { rows: '3', maxlength: '2000', 'aria-label': 'New note' });
+    form.appendChild(el('label', { class: 'wide' }, ['Add a note', area]));
+    form.appendChild(el('div', { class: 'wide' }, [el('button', { class: 'btn btn-line btn-sm', type: 'submit', text: 'Save note' })]));
+    var out = el('p', { class: 'adm-status', role: 'status' });
+    var list = el('div');
+    function draw(rows) {
+      list.textContent = '';
+      if (!rows.length) list.appendChild(el('p', { class: 'adm-help', text: 'No notes yet.' }));
+      rows.forEach(function (n) {
+        list.appendChild(el('article', { class: 'adm-msg' }, [
+          el('p', { class: 'adm-help', text: when(n.created_at) + (n.author ? ' · ' + n.author : '') }),
+          el('p', { class: 'adm-pre-wrap', text: n.body }),
+        ]));
+      });
+    }
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (!area.value.trim()) { setStatus(out, 'Write a note first.', true); return; }
+      api('POST', '/api/admin/notes', { kind: kind, ref: ref, body: area.value }).then(function (data) {
+        area.value = '';
+        setStatus(out, 'Saved.', false);
+        draw(data.notes || []);
+      }).catch(function (err) { setStatus(out, err.message, true); });
+    });
+    card.appendChild(form);
+    card.appendChild(out);
+    card.appendChild(list);
+    draw(notes || []);
+    return card;
+  }
+
+  // ----- signups -----
+
+  function renderSignups(params, rows) {
     document.title = 'Email signups | Get Seen Signs';
     clearView();
     var view = $('view');
-    view.appendChild(el('h1', { text: 'Email signups' }));
+    var archived = params.get('archived') === '1';
+    view.appendChild(el('h1', { text: archived ? 'Archived signups' : 'Email signups' }));
+    view.appendChild(filterForm([checkbox('s-arch', 'archived', 'Archived only (spam, tests)', archived)], function (data) {
+      go(hashWith('#/signups', data, ['archived']));
+    }));
     var download = el('button', { type: 'button', class: 'btn btn-y btn-sm', text: 'Download CSV' });
     download.addEventListener('click', function () {
       setStatus($('view-status'), 'Preparing the file…', false);
@@ -635,134 +760,520 @@
         setStatus($('view-status'), err.message, true);
       });
     });
-    view.appendChild(el('p', {}, [download]));
-    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': 'signup-caption' });
-    var table = el('table', { class: 'adm-table' });
-    table.appendChild(el('caption', { id: 'signup-caption', text: 'Email signups' }));
-    table.appendChild(el('thead', {}, [el('tr', {}, ['Email', 'Signed up', 'Source', 'Welcome', 'Code'].map(function (label) {
-      return el('th', { scope: 'col', text: label });
-    }))]));
-    var body = el('tbody');
-    if (!rows.length) body.appendChild(el('tr', {}, [el('td', { colspan: '5', text: 'No signups yet.' })]));
-    rows.forEach(function (row) {
-      body.appendChild(el('tr', {}, [
+    if (!archived) view.appendChild(el('p', {}, [download, document.createTextNode(' Archived signups are left out of the file.')]));
+    var trs = rows.map(function (row) {
+      var toggle = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: archived ? 'Restore' : 'Archive' });
+      toggle.addEventListener('click', function () {
+        toggle.disabled = true;
+        api('POST', '/api/admin/records/signup/' + encodeURIComponent(row.email), { archived: !archived }).then(render).catch(function (err) {
+          toggle.disabled = false;
+          setStatus($('view-status'), err.message, true);
+        });
+      });
+      return el('tr', {}, [
         el('th', { scope: 'row', text: row.email }),
         el('td', { 'data-label': 'Signed up', text: when(row.created_at) }),
         el('td', { 'data-label': 'Source', text: row.source || '' }),
         el('td', { 'data-label': 'Welcome', text: row.welcome_status || '' }),
         el('td', { 'data-label': 'Code', text: row.promo_code || '—' }),
-      ]));
+        el('td', { 'data-label': '' }, [toggle]),
+      ]);
     });
-    table.appendChild(body);
-    wrap.appendChild(table);
-    view.appendChild(wrap);
+    view.appendChild(table('Email signups', ['Email', 'Signed up', 'Source', 'Welcome', 'Code', ''], trs, archived ? 'No archived signups.' : 'No signups yet.', 'signup-caption'));
     takeFocus();
   }
+
+  // ----- quote and reorder requests -----
 
   function shopEmailLabel(value) {
     if (value === 'sent') return 'Emailed';
     return 'Not emailed';
   }
 
-  function renderQuotes(params, rows) {
-    document.title = 'Quote requests | Get Seen Signs';
+  var REQUESTS = {
+    quote: { path: '/quotes', api: '/api/admin/quote-requests', title: 'Quote requests', one: 'Quote request', back: 'All quote requests' },
+    reorder: { path: '/reorders', api: '/api/admin/reorder-requests', title: 'Reorder requests', one: 'Reorder request', back: 'All reorder requests' },
+  };
+
+  function renderRequests(kind, params, rows) {
+    var spec = REQUESTS[kind];
+    var archived = params.get('archived') === '1';
+    document.title = spec.title + ' | Get Seen Signs';
     clearView();
     var view = $('view');
-    view.appendChild(el('h1', { text: 'Quote requests' }));
-    view.appendChild(el('p', { class: 'adm-help', text: 'These are the quote form submissions saved for the shop. A row marked not emailed was stored, and the shop email did not go out.' }));
-    var form = el('form', { class: 'adm-filters' });
-    var only = el('input', { type: 'checkbox', id: 'q-open' });
-    only.checked = params.get('needs_attention') === '1';
-    form.appendChild(el('label', { class: 'adm-check', for: 'q-open' }, [only, 'Only ones not emailed to the shop']));
-    form.appendChild(el('button', { class: 'btn btn-line btn-sm', type: 'submit', text: 'Apply' }));
-    form.addEventListener('submit', function (event) {
-      event.preventDefault();
-      go(only.checked ? '#/quotes?needs_attention=1' : '#/quotes');
+    view.appendChild(el('h1', { text: (archived ? 'Archived ' + spec.title.toLowerCase() : spec.title) }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Click a row to open it. Mark each one Quoted when you send a price, then Won or Lost. Archive spam and tests.' }));
+    var status = el('select', { name: 'status' });
+    [['', 'Any status'], ['new', 'New, not answered'], ['quoted', 'Quoted'], ['won', 'Won'], ['lost', 'Lost']].forEach(function (pair) {
+      var opt = el('option', { value: pair[0], text: pair[1] });
+      if ((params.get('status') || '') === pair[0]) opt.selected = true;
+      status.appendChild(opt);
     });
-    view.appendChild(form);
-    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': 'quote-caption' });
-    var table = el('table', { class: 'adm-table' });
-    table.appendChild(el('caption', { id: 'quote-caption', text: 'Quote requests' }));
-    table.appendChild(el('thead', {}, [el('tr', {}, ['Reference', 'When', 'Customer', 'Product', 'Details', 'Shop email'].map(function (label) {
-      return el('th', { scope: 'col', text: label });
-    }))]));
-    var body = el('tbody');
-    if (!rows.length) body.appendChild(el('tr', {}, [el('td', { colspan: '6', text: 'No quote requests.' })]));
-    rows.forEach(function (row) {
-      var product = row.product || '';
-      if (row.quantity) product += ' · qty ' + row.quantity;
-      if (row.size) product += ' · ' + row.size;
-      if (row.needed_by) product += ' · by ' + row.needed_by;
-      var href = '#/quotes/' + encodeURIComponent(row.ref);
-      var tr = el('tr', { class: 'adm-click' }, [
+    view.appendChild(filterForm([
+      el('label', { text: 'Status' }, [status]),
+      checkbox('r-open', 'needs_attention', 'Only ones not emailed to the shop', params.get('needs_attention') === '1'),
+      checkbox('r-arch', 'archived', 'Archived only', archived),
+    ], function (data) { go(hashWith('#' + spec.path, data, ['status', 'needs_attention', 'archived'])); }));
+    var trs = rows.map(function (row) {
+      var href = '#' + spec.path + '/' + encodeURIComponent(row.ref);
+      var what = kind === 'quote'
+        ? [row.product, row.quantity ? 'qty ' + row.quantity : '', row.size, row.needed_by ? 'by ' + row.needed_by : ''].filter(Boolean).join(' · ')
+        : [row.org_name, row.previous_order ? 'last order ' + row.previous_order : ''].filter(Boolean).join(' · ');
+      var price = row.quoted_cents != null ? ' · ' + money(row.quoted_cents) : '';
+      return clickRow(href, [
         el('th', { scope: 'row' }, [el('a', { href: href, text: row.ref })]),
         el('td', { 'data-label': 'When', text: when(row.created_at) }),
         el('td', { 'data-label': 'Customer', text: (row.customer_name || '') + (row.customer_email ? ' · ' + row.customer_email : '') }),
-        el('td', { 'data-label': 'Product', text: product }),
-        el('td', { 'data-label': 'Details', text: row.details || '' }),
+        el('td', { 'data-label': kind === 'quote' ? 'Product' : 'Organization', text: what }),
+        el('td', { 'data-label': 'Status' }, [el('span', { class: 'adm-pill adm-f-' + (row.follow_status || 'new'), text: (FOLLOW_LABEL[row.follow_status] || 'New') + price })]),
         el('td', { 'data-label': 'Shop email', text: shopEmailLabel(row.shop_email) }),
       ]);
-      tr.addEventListener('click', function (event) {
-        if (event.target.closest && event.target.closest('a')) return;
-        location.hash = href;
-      });
-      body.appendChild(tr);
     });
-    table.appendChild(body);
-    wrap.appendChild(table);
-    view.appendChild(wrap);
+    view.appendChild(table(spec.title, ['Reference', 'When', 'Customer', kind === 'quote' ? 'Product' : 'Organization', 'Status', 'Shop email'], trs, 'None match.', kind + '-caption'));
     takeFocus();
   }
 
   var prefill = null;
 
-  function renderQuoteDetail(q) {
+  function renderRequestDetail(kind, data) {
+    var spec = REQUESTS[kind];
+    var q = data.record || {};
+    var meta = data.meta || {};
     document.title = q.ref + ' | Get Seen Signs';
     clearView();
     var view = $('view');
-    view.appendChild(el('p', {}, [el('a', { href: '#/quotes', text: 'All quote requests' })]));
-    view.appendChild(el('h1', { text: 'Quote request ' + q.ref }));
-    view.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: shopEmailLabel(q.shop_email) + ' to the shop' })]));
-    var card = el('section', { class: 'adm-card' });
+    view.appendChild(el('p', {}, [el('a', { href: '#' + spec.path, text: spec.back })]));
+    view.appendChild(el('h1', { text: spec.one + ' ' + q.ref }));
+    view.appendChild(el('p', { class: 'adm-pills' }, [
+      el('span', { class: 'adm-pill adm-f-' + (meta.status || 'new'), text: FOLLOW_LABEL[meta.status] || 'New' }),
+      el('span', { class: 'adm-pill', text: shopEmailLabel(q.shop_email) + ' to the shop' }),
+      meta.archived_at ? el('span', { class: 'adm-pill', text: 'Archived' }) : null,
+    ]));
+
+    var follow = el('section', { class: 'adm-card' }, [el('h2', { text: 'Follow-up' })]);
+    var form = el('form', { class: 'adm-grid' });
+    var status = el('select', { name: 'status' });
+    ['new', 'quoted', 'won', 'lost'].forEach(function (s) {
+      var opt = el('option', { value: s, text: FOLLOW_LABEL[s] });
+      if ((meta.status || 'new') === s) opt.selected = true;
+      status.appendChild(opt);
+    });
+    var price = el('input', { type: 'text', name: 'quoted', inputmode: 'decimal', placeholder: '0.00', value: meta.quoted_cents != null ? (meta.quoted_cents / 100).toFixed(2) : '' });
+    form.appendChild(el('label', { text: 'Status' }, [status]));
+    form.appendChild(el('label', { text: 'Quoted price ($)' }, [price]));
+    form.appendChild(el('div', { class: 'wide' }, [el('button', { class: 'btn btn-y btn-sm', type: 'submit', text: 'Save follow-up' })]));
+    var out = el('p', { class: 'adm-status', role: 'status' });
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      api('POST', '/api/admin/records/' + kind + '/' + encodeURIComponent(q.ref), { status: status.value, quoted_dollars: price.value.trim() === '' ? null : price.value }).then(function () {
+        render();
+      }).catch(function (err) { setStatus(out, err.message, true); });
+    });
+    follow.appendChild(form);
+    follow.appendChild(out);
+    view.appendChild(follow);
+
+    var card = el('section', { class: 'adm-card' }, [el('h2', { text: 'What they asked for' })]);
     var dl = el('dl', { class: 'adm-dl' });
     addDef(dl, 'Received', when(q.created_at));
     addDef(dl, 'Name', q.customer_name);
+    addDef(dl, 'Organization', q.org_name);
     addDef(dl, 'Email', q.customer_email);
+    addDef(dl, 'Phone', q.phone);
     addDef(dl, 'Product', q.product);
     addDef(dl, 'Quantity', q.quantity);
     addDef(dl, 'Size', q.size);
     addDef(dl, 'Needed by', q.needed_by);
+    addDef(dl, 'Previous order', q.previous_order);
     addDef(dl, 'Confirmation to customer', q.customer_email_status === 'sent' ? 'Sent' : (q.customer_email_status || ''));
     card.appendChild(dl);
     card.appendChild(el('h2', { text: 'Details' }));
-    card.appendChild(el('p', { class: 'adm-pre-wrap', text: q.details || 'No details given.' }));
+    card.appendChild(el('p', { class: 'adm-pre-wrap', text: q.details || q.notes || 'No details given.' }));
     if (q.email_error) card.appendChild(el('p', { class: 'adm-help bad', text: 'Email problem: ' + q.email_error }));
     var actions = el('div', { class: 'adm-actions' });
-    function copyButton(label, text) {
-      var button = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: label });
-      button.addEventListener('click', function () {
-        var done = function () { setStatus($('view-status'), label.replace(/^Copy /, '') + ' copied.', false); };
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { window.prompt('Copy this:', text); });
-        else window.prompt('Copy this:', text);
-      });
-      return button;
-    }
     if (q.customer_email) {
       actions.appendChild(copyButton('Copy email address', q.customer_email));
-      var hi = 'Subject: Your Get Seen Signs quote ' + q.ref + (q.product ? ' (' + q.product + ')' : '') + '\n\nHi ' + (q.customer_name ? q.customer_name.split(' ')[0] : 'there') + ',\n\nThanks for your quote request for ' + (q.product || 'your order') + (q.quantity ? ' (qty ' + q.quantity + ')' : '') + '.\n\n';
+      var hi = 'Subject: Your Get Seen Signs ' + (kind === 'quote' ? 'quote' : 'reorder') + ' ' + q.ref + (q.product ? ' (' + q.product + ')' : '') + '\n\nHi ' + (q.customer_name ? q.customer_name.split(' ')[0] : 'there') + ',\n\nThanks for your ' + (kind === 'quote' ? 'quote request for ' + (q.product || 'your order') + (q.quantity ? ' (qty ' + q.quantity + ')' : '') : 'reorder request') + '.\n\n';
       actions.appendChild(copyButton('Copy reply start', hi));
     }
     var start = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: 'Start an order for this customer' });
     start.addEventListener('click', function () {
-      var note = [q.product, q.quantity ? 'qty ' + q.quantity : '', q.size].filter(Boolean).join(', ');
-      prefill = { email: q.customer_email || '', name: q.customer_name || '', note: 'From quote ' + q.ref + (note ? ': ' + note : '') };
+      var note = [q.product || q.org_name, q.quantity ? 'qty ' + q.quantity : '', q.size].filter(Boolean).join(', ');
+      prefill = { email: q.customer_email || '', name: q.customer_name || '', note: 'From ' + q.ref + (note ? ': ' + note : '') };
+      if ((meta.status || 'new') !== 'won') api('POST', '/api/admin/records/' + kind + '/' + encodeURIComponent(q.ref), { status: 'won' }).catch(function () {});
       go('#/orders');
     });
     actions.appendChild(start);
+    var arch = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: meta.archived_at ? 'Restore' : 'Archive (spam or test)' });
+    arch.addEventListener('click', function () {
+      api('POST', '/api/admin/records/' + kind + '/' + encodeURIComponent(q.ref), { archived: !meta.archived_at }).then(render).catch(function (err) { setStatus(out, err.message, true); });
+    });
+    actions.appendChild(arch);
     card.appendChild(actions);
-    card.appendChild(el('p', { class: 'adm-help', text: 'Copy the email and the reply start into a new email from sales@getseensignsco.com. Start an order opens the new order form with the name and email filled in.' }));
+    card.appendChild(el('p', { class: 'adm-help', text: 'Copy the email and the reply start into a new email from sales@getseensignsco.com, then set the status to Quoted. Start an order marks it Won and opens the new order form with the name and email filled in.' }));
+    view.appendChild(card);
+
+    if ((data.orders || []).length) {
+      var past = el('section', { class: 'adm-card' }, [el('h2', { text: 'Orders from this email' })]);
+      data.orders.forEach(function (o) {
+        past.appendChild(el('a', { class: 'adm-action', href: '#/orders/' + encodeURIComponent(o.id) }, [
+          el('b', { text: o.id + ' · ' + when(o.created_at) }),
+          el('span', { text: statusText(o.status) + ' — ' + money(o.total_cents) }),
+        ]));
+      });
+      view.appendChild(past);
+    }
+    view.appendChild(notesCard(kind, q.ref, data.notes));
+    takeFocus();
+  }
+
+  // ----- proof approval links -----
+
+  var APPROVAL_LABEL = { sent: 'Sent, waiting', changes_requested: 'Changes requested', approved: 'Approved' };
+
+  function renderApprovals(params, rows) {
+    document.title = 'Proof approvals | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Proof approval links' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Stand-alone "Approve your proof" pages (PA- numbers) for jobs that are not website orders, like Etsy or phone orders. Nothing is emailed: copy the link to the customer yourself.' }));
+    var status = el('select', { name: 'status' });
+    [['', 'Any status'], ['sent', 'Sent, waiting'], ['changes_requested', 'Changes requested'], ['approved', 'Approved']].forEach(function (pair) {
+      var opt = el('option', { value: pair[0], text: pair[1] });
+      if ((params.get('status') || '') === pair[0]) opt.selected = true;
+      status.appendChild(opt);
+    });
+    view.appendChild(filterForm([el('label', { text: 'Status' }, [status])], function (data) { go(hashWith('#/approvals', data, ['status'])); }));
+    var create = el('section', { class: 'adm-card' });
+    var details = el('details', {}, [el('summary', { text: 'New approval link' })]);
+    var form = el('form', { class: 'adm-grid' });
+    var name = el('input', { type: 'text', required: true });
+    var email = el('input', { type: 'email' });
+    var desc = el('textarea', { rows: '3', required: true });
+    var proof = el('input', { type: 'url', required: true, placeholder: 'https://' });
+    form.appendChild(el('label', { text: 'Customer name' }, [name]));
+    form.appendChild(el('label', { text: 'Customer email (optional)' }, [email]));
+    form.appendChild(el('label', { class: 'wide', text: 'Order description shown on the page' }, [desc]));
+    form.appendChild(el('label', { class: 'wide', text: 'Proof image or PDF link (https)' }, [proof]));
+    form.appendChild(el('div', { class: 'wide' }, [el('button', { class: 'btn btn-y btn-sm', type: 'submit', text: 'Create link' })]));
+    var out = el('div', { class: 'adm-result', role: 'status' });
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      api('POST', '/api/admin/proof-approvals', { customer_name: name.value, customer_email: email.value, order_description: desc.value, proof_url: proof.value }).then(function (data) {
+        out.textContent = '';
+        out.appendChild(el('p', { text: data.ref + ' created. Send this link to the customer:' }));
+        out.appendChild(el('p', { class: 'adm-pre-wrap', text: data.approve_url }));
+        out.appendChild(copyButton('Copy link', data.approve_url));
+      }).catch(function (err) { setStatus(out, err.message, true); });
+    });
+    details.appendChild(form);
+    details.appendChild(out);
+    create.appendChild(details);
+    view.appendChild(create);
+    var trs = rows.map(function (row) {
+      var href = '#/approvals/' + encodeURIComponent(row.ref);
+      return clickRow(href, [
+        el('th', { scope: 'row' }, [el('a', { href: href, text: row.ref })]),
+        el('td', { 'data-label': 'Created', text: when(row.created_at) }),
+        el('td', { 'data-label': 'Customer', text: (row.customer_name || '') + (row.customer_email ? ' · ' + row.customer_email : '') }),
+        el('td', { 'data-label': 'Status', text: APPROVAL_LABEL[row.status] || row.status || '' }),
+        el('td', { 'data-label': 'Updated', text: when(row.approved_at || row.changes_requested_at || row.updated_at) }),
+      ]);
+    });
+    view.appendChild(table('Proof approvals', ['Reference', 'Created', 'Customer', 'Status', 'Updated'], trs, 'No approval links yet.', 'approval-caption'));
+    takeFocus();
+  }
+
+  function renderApprovalDetail(a) {
+    document.title = a.ref + ' | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('p', {}, [el('a', { href: '#/approvals', text: 'All approval links' })]));
+    view.appendChild(el('h1', { text: 'Approval ' + a.ref }));
+    view.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: APPROVAL_LABEL[a.status] || a.status })]));
+    var card = el('section', { class: 'adm-card' });
+    var dl = el('dl', { class: 'adm-dl' });
+    addDef(dl, 'Customer', a.customer_name);
+    addDef(dl, 'Email', a.customer_email || a.ship_email);
+    addDef(dl, 'Created', when(a.created_at));
+    addDef(dl, 'Approved', when(a.approved_at));
+    addDef(dl, 'Changes asked', when(a.changes_requested_at));
+    var ship = [a.ship_name, a.ship_company, a.ship_street1, a.ship_street2, [a.ship_city, a.ship_state, a.ship_zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    addDef(dl, 'Ship to', ship);
+    addDef(dl, 'Phone', a.ship_phone);
+    card.appendChild(dl);
+    card.appendChild(el('h2', { text: 'Order' }));
+    card.appendChild(el('p', { class: 'adm-pre-wrap', text: a.order_description || '' }));
+    if (a.notes) { card.appendChild(el('h2', { text: 'Customer notes' })); card.appendChild(el('p', { class: 'adm-pre-wrap', text: a.notes })); }
+    var proof = safeUrl(a.proof_url);
+    if (proof) {
+      var link = el('a', { href: proof, text: 'Open proof' });
+      link.target = '_blank';
+      link.rel = 'noopener';
+      card.appendChild(el('p', {}, [link]));
+    }
+    if (a.approve_url) card.appendChild(el('div', { class: 'adm-actions' }, [copyButton('Copy approval link', a.approve_url)]));
     view.appendChild(card);
     takeFocus();
+  }
+
+  // ----- follow-up emails: proof reminders and review requests -----
+
+  function renderFollowups(reminders, reviews) {
+    document.title = 'Follow-up emails | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Follow-up emails' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'These go to customers only when you press Send. Each order gets each email once.' }));
+    function block(title, help, rows, dateKey, path, sendLabel) {
+      var card = el('section', { class: 'adm-card' }, [el('h2', { text: title }), el('p', { class: 'adm-help', text: help })]);
+      if (!rows.length) card.appendChild(el('p', { text: 'Nothing is due.' }));
+      rows.forEach(function (r) {
+        card.appendChild(el('a', { class: 'adm-action', href: '#/orders/' + encodeURIComponent(r.order_id) }, [el('b', { text: r.order_id }), el('span', { text: when(r[dateKey]) })]));
+      });
+      var out = el('p', { class: 'adm-status', role: 'status' });
+      if (rows.length) {
+        var send = el('button', { type: 'button', class: 'btn btn-y btn-sm', text: sendLabel + ' (' + rows.length + ')' });
+        send.addEventListener('click', function () {
+          if (!window.confirm(sendLabel + ' to ' + rows.length + (rows.length === 1 ? ' customer' : ' customers') + ' now?')) return;
+          send.disabled = true;
+          api('POST', path).then(function (data) {
+            setStatus(out, data.sent + ' sent.', false);
+            setTimeout(render, 800);
+          }).catch(function (err) { send.disabled = false; setStatus(out, err.message, true); });
+        });
+        card.appendChild(el('div', { class: 'adm-actions' }, [send]));
+      }
+      card.appendChild(out);
+      return card;
+    }
+    view.appendChild(block('Proof reminders due', 'Proofs sent ' + (reminders.delay_hours || 72) + '+ hours ago with no answer.', reminders.due || [], 'proof_sent_at', '/api/admin/proof-reminders', 'Send proof reminders'));
+    view.appendChild(block('Review requests due', 'Orders delivered ' + (reviews.delay_hours || 24) + '+ hours ago.', reviews.due || [], 'delivered_at', '/api/admin/review-requests', 'Send review requests'));
+    takeFocus();
+  }
+
+  // ----- admin log -----
+
+  function renderLog(rows) {
+    document.title = 'Activity log | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Activity log' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Who changed what in this dashboard, newest first.' }));
+    var trs = rows.map(function (r) {
+      var target = r.ref ? (r.kind === 'order' ? el('a', { href: '#/orders/' + encodeURIComponent(r.ref), text: r.ref }) : r.kind === 'quote' ? el('a', { href: '#/quotes/' + encodeURIComponent(r.ref), text: r.ref }) : r.kind === 'reorder' ? el('a', { href: '#/reorders/' + encodeURIComponent(r.ref), text: r.ref }) : r.ref) : '';
+      return el('tr', {}, [
+        el('th', { scope: 'row', text: when(r.at) }),
+        el('td', { 'data-label': 'Who', text: r.actor }),
+        el('td', { 'data-label': 'What', text: r.action.replace(/_/g, ' ') }),
+        el('td', { 'data-label': 'Record' }, [target]),
+        el('td', { 'data-label': 'Detail', text: r.detail }),
+      ]);
+    });
+    view.appendChild(table('Activity log', ['When', 'Who', 'What', 'Record', 'Detail'], trs, 'Nothing logged yet.', 'log-caption'));
+    takeFocus();
+  }
+
+  // ----- supplier details on an order -----
+
+  var SUPPLIERS = ['CFM', 'B2Sign', 'Other'];
+
+  function supplierCard(id, data) {
+    var s = data.supplier || {};
+    var card = el('section', { class: 'adm-card', id: 'supplier-card' }, [el('h2', { text: 'Supplier and cost' })]);
+    card.appendChild(el('p', { class: 'adm-help', text: 'Who is making this order and what it cost us. The cost feeds the Money page. Past the ship-by date with no tracking, the order shows on the overview as running late.' }));
+    var form = el('form', { class: 'adm-grid' });
+    var who = el('select', { name: 'supplier' }, [el('option', { value: '', text: 'Not sent yet' })]);
+    SUPPLIERS.forEach(function (name) {
+      var opt = el('option', { value: name, text: name });
+      if (s.supplier === name) opt.selected = true;
+      who.appendChild(opt);
+    });
+    if (s.supplier && SUPPLIERS.indexOf(s.supplier) === -1) who.appendChild(el('option', { value: s.supplier, text: s.supplier, selected: true }));
+    var ref = el('input', { type: 'text', name: 'supplier_order', maxlength: '80', value: s.supplier_order || '', autocomplete: 'off' });
+    var cost = el('input', { type: 'text', name: 'cost', inputmode: 'decimal', placeholder: '0.00', value: s.cost_cents != null ? (s.cost_cents / 100).toFixed(2) : '' });
+    var shipBy = el('input', { type: 'date', name: 'ship_by', value: s.ship_by || '' });
+    form.appendChild(el('label', { text: 'Supplier' }, [who]));
+    form.appendChild(el('label', { text: 'Their order number' }, [ref]));
+    form.appendChild(el('label', { text: 'Our cost, delivered ($)' }, [cost]));
+    form.appendChild(el('label', { text: 'Should ship by' }, [shipBy]));
+    form.appendChild(el('div', { class: 'wide' }, [el('button', { class: 'btn btn-line btn-sm', type: 'submit', text: 'Save supplier details' })]));
+    var out = el('p', { class: 'adm-status', role: 'status' });
+    var order = data.order || {};
+    var paid = order.amount_total_cents != null ? order.amount_total_cents - (order.amount_tax_cents || 0) : null;
+    function profitLine(costCents) {
+      if (paid == null || costCents == null) return '';
+      var fee = Math.round((order.amount_total_cents || 0) * 0.029) + 30;
+      var profit = paid - costCents - fee;
+      return 'Profit about ' + money(profit) + ' (' + (paid ? Math.round(profit / paid * 100) : 0) + '%) after the supplier cost and a ' + money(fee) + ' Stripe fee estimate.';
+    }
+    var profit = el('p', { class: 'adm-help', text: profitLine(s.cost_cents != null ? s.cost_cents : null) });
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      api('POST', '/api/admin/orders/' + encodeURIComponent(id) + '/supplier', { supplier: who.value, supplier_order: ref.value, cost_dollars: cost.value, ship_by: shipBy.value }).then(function (res) {
+        setStatus(out, 'Saved.', false);
+        profit.textContent = profitLine(res.supplier && res.supplier.cost_cents != null ? res.supplier.cost_cents : null);
+      }).catch(function (err) { setStatus(out, err.message, true); });
+    });
+    card.appendChild(form);
+    card.appendChild(profit);
+    card.appendChild(out);
+    return card;
+  }
+
+  function quickBar() {
+    var links = [['#send-proof-h', 'Send proof'], ['#track-card', 'Tracking'], ['#thread-card', 'Messages'], ['#supplier-card', 'Supplier'], ['#notes-card', 'Notes']];
+    var bar = el('nav', { class: 'adm-quick', 'aria-label': 'Jump to' });
+    links.forEach(function (pair) {
+      var a = el('a', { href: '#', text: pair[1] });
+      a.addEventListener('click', function (event) {
+        event.preventDefault();
+        var target = document.querySelector(pair[0]);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      bar.appendChild(a);
+    });
+    return bar;
+  }
+
+  // ----- customers -----
+
+  function renderCustomers(rows) {
+    document.title = 'Customers | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Customers' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Everyone who ordered, asked for a quote or a reorder, or got an approval link, by email address. Repeat means two or more orders, or an order plus a quote or reorder.' }));
+    var trs = rows.map(function (c) {
+      var href = '#/customers/' + encodeURIComponent(c.email);
+      var bits = [];
+      if (c.orders) bits.push(c.orders + (c.orders === 1 ? ' order' : ' orders'));
+      if (c.quotes) bits.push(c.quotes + (c.quotes === 1 ? ' quote' : ' quotes'));
+      if (c.reorders) bits.push(c.reorders + (c.reorders === 1 ? ' reorder' : ' reorders'));
+      if (c.approvals) bits.push(c.approvals + ' approval');
+      return clickRow(href, [
+        el('th', { scope: 'row' }, [el('a', { href: href, text: c.name || c.email })]),
+        el('td', { 'data-label': 'Email', text: c.email }),
+        el('td', { 'data-label': 'History', text: bits.join(', ') }),
+        el('td', { 'data-label': 'Paid', text: money(c.paid_cents) }),
+        el('td', { 'data-label': 'Last seen', text: when(c.last_seen) }),
+        el('td', { 'data-label': 'Tag' }, [c.repeat ? el('span', { class: 'adm-pill adm-f-won', text: 'Repeat' }) : '']),
+      ]);
+    });
+    view.appendChild(table('Customers', ['Name', 'Email', 'History', 'Paid', 'Last seen', 'Tag'], trs, 'No customers yet.', 'cust-caption'));
+    takeFocus();
+  }
+
+  function renderCustomer(data) {
+    var c = data.customer || {};
+    document.title = (c.name || c.email) + ' | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('p', {}, [el('a', { href: '#/customers', text: 'All customers' })]));
+    view.appendChild(el('h1', { text: c.name || c.email }));
+    view.appendChild(el('p', { class: 'adm-pills' }, [c.repeat ? el('span', { class: 'adm-pill adm-f-won', text: 'Repeat customer' }) : null, el('span', { class: 'adm-pill', text: money(c.paid_cents) + ' paid' })]));
+    var dl = el('dl', { class: 'adm-dl' });
+    addDef(dl, 'Email', c.email);
+    addDef(dl, 'On the email list since', when(c.signed_up));
+    view.appendChild(el('section', { class: 'adm-card' }, [dl, el('div', { class: 'adm-actions' }, [copyButton('Copy email address', c.email)])]));
+    function list(title, rows, make) {
+      if (!rows || !rows.length) return;
+      var card = el('section', { class: 'adm-card' }, [el('h2', { text: title })]);
+      rows.forEach(function (r) { card.appendChild(make(r)); });
+      view.appendChild(card);
+    }
+    list('Orders', data.orders, function (o) {
+      return el('a', { class: 'adm-action', href: '#/orders/' + encodeURIComponent(o.id) }, [el('b', { text: o.id + ' · ' + when(o.created_at) + (o.archived_at ? ' · archived' : '') }), el('span', { text: statusText(o.status) + ' — ' + money(o.total_cents) })]);
+    });
+    list('Quote requests', data.quotes, function (q) {
+      return el('a', { class: 'adm-action', href: '#/quotes/' + encodeURIComponent(q.ref) }, [el('b', { text: q.ref + ' · ' + when(q.created_at) }), el('span', { text: [q.product, FOLLOW_LABEL[q.follow_status]].filter(Boolean).join(' — ') })]);
+    });
+    list('Reorder requests', data.reorders, function (r) {
+      return el('a', { class: 'adm-action', href: '#/reorders/' + encodeURIComponent(r.ref) }, [el('b', { text: r.ref + ' · ' + when(r.created_at) }), el('span', { text: [r.org_name, FOLLOW_LABEL[r.follow_status]].filter(Boolean).join(' — ') })]);
+    });
+    list('Approval links', data.approvals, function (a) {
+      return el('a', { class: 'adm-action', href: '#/approvals/' + encodeURIComponent(a.ref) }, [el('b', { text: a.ref + ' · ' + when(a.created_at) }), el('span', { text: APPROVAL_LABEL[a.status] || a.status })]);
+    });
+    takeFocus();
+  }
+
+  // ----- search -----
+
+  function renderSearch(q, data) {
+    document.title = 'Search | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Search: ' + q }));
+    var any = false;
+    function group(title, rows, make) {
+      if (!rows || !rows.length) return;
+      any = true;
+      var card = el('section', { class: 'adm-card' }, [el('h2', { text: title + ' (' + rows.length + ')' })]);
+      rows.forEach(function (r) { card.appendChild(make(r)); });
+      view.appendChild(card);
+    }
+    function item(href, head, sub) { return el('a', { class: 'adm-action', href: href }, [el('b', { text: head }), el('span', { text: sub })]); }
+    group('Orders', data.orders, function (o) { return item('#/orders/' + encodeURIComponent(o.id), o.id + ' · ' + when(o.created_at) + (o.archived_at ? ' · archived' : ''), [o.customer_name, o.customer_email, statusText(o.status)].filter(Boolean).join(' — ')); });
+    group('Quote requests', data.quotes, function (r) { return item('#/quotes/' + encodeURIComponent(r.ref), r.ref + ' · ' + when(r.created_at) + (r.archived_at ? ' · archived' : ''), [r.customer_name, r.customer_email, r.product].filter(Boolean).join(' — ')); });
+    group('Reorder requests', data.reorders, function (r) { return item('#/reorders/' + encodeURIComponent(r.ref), r.ref + ' · ' + when(r.created_at) + (r.archived_at ? ' · archived' : ''), [r.customer_name, r.org_name, r.customer_email].filter(Boolean).join(' — ')); });
+    group('Approval links', data.approvals, function (r) { return item('#/approvals/' + encodeURIComponent(r.ref), r.ref + ' · ' + when(r.created_at), [r.customer_name, r.customer_email, APPROVAL_LABEL[r.status]].filter(Boolean).join(' — ')); });
+    group('Email signups', data.signups, function (r) { return item('#/customers/' + encodeURIComponent(r.email), r.email, when(r.created_at) + (r.source ? ' · ' + r.source : '')); });
+    if (!any) view.appendChild(el('p', { text: 'Nothing matches.' }));
+    takeFocus();
+  }
+
+  // ----- money -----
+
+  function renderMoney(data) {
+    document.title = 'Money | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Money' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Paid website orders by month, Central time. Archived orders are left out. Stripe fees are an estimate (2.9% + $0.30 per order). Profit is sales before tax, minus the supplier cost you entered on each order, minus Stripe fees. Etsy sales are not in here.' }));
+    var t = data.total || {};
+    view.appendChild(el('div', { class: 'adm-money' }, [
+      el('div', {}, [el('strong', { text: money(t.net_sales_cents) }), el('span', { text: 'Sales before tax, 12 months' })]),
+      el('div', {}, [el('strong', { text: money(t.supplier_cost_cents + t.stripe_fee_cents) }), el('span', { text: 'Supplier cost and Stripe fees' })]),
+      el('div', {}, [el('strong', { text: money(t.profit_cents) }), el('span', { text: 'Profit' })]),
+    ]));
+    if (t.orders_missing_cost) view.appendChild(el('p', { class: 'adm-help bad', text: t.orders_missing_cost + (t.orders_missing_cost === 1 ? ' paid order has' : ' paid orders have') + ' no supplier cost entered, so profit is shown too high. Add it under Supplier and cost on each order.' }));
+    var download = el('button', { type: 'button', class: 'btn btn-y btn-sm', text: 'Download CSV for taxes' });
+    download.addEventListener('click', function () {
+      fetch('/api/admin/money?format=csv', { headers: authHeaders() }).then(function (res) {
+        if (!res.ok) throw new Error('Could not export.');
+        return res.blob();
+      }).then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var a = el('a', { href: url });
+        a.download = 'gss-money.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    });
+    view.appendChild(el('p', {}, [download]));
+    var trs = (data.months || []).map(function (r) {
+      return el('tr', {}, [
+        el('th', { scope: 'row', text: r.month }),
+        el('td', { 'data-label': 'Orders', text: String(r.orders) }),
+        el('td', { 'data-label': 'Sales', text: money(r.sales_cents) }),
+        el('td', { 'data-label': 'Tax', text: money(r.tax_cents) }),
+        el('td', { 'data-label': 'Supplier cost', text: money(r.supplier_cost_cents) + (r.orders_missing_cost ? ' (' + r.orders_missing_cost + ' missing)' : '') }),
+        el('td', { 'data-label': 'Stripe fees', text: money(r.stripe_fee_cents) }),
+        el('td', { 'data-label': 'Profit', text: money(r.profit_cents) }),
+      ]);
+    });
+    view.appendChild(table('By month', ['Month', 'Orders', 'Sales', 'Tax', 'Supplier cost', 'Stripe fees', 'Profit'], trs, 'No paid orders yet.', 'money-caption'));
+    takeFocus();
+  }
+
+  function load(label, path, then) {
+    setStatus($('view-status'), 'Loading ' + label + '…', false);
+    return api('GET', path).then(function (data) {
+      setStatus($('view-status'), '', false);
+      then(data);
+    }).catch(function (err) { clearView(); setStatus($('view-status'), err.message, true); });
   }
 
   function render() {
@@ -772,39 +1283,46 @@
     lastPath = parsed.path;
     pendingFocus = pathChanged;
     markNav(parsed.path);
-    var orderMatch = /^\/orders\/([^/]+)$/.exec(parsed.path);
-    var quoteMatch = /^\/quotes\/([^/]+)$/.exec(parsed.path);
-    if (parsed.path === '/' || parsed.path === '/overview') {
-      setStatus($('view-status'), 'Loading overview…', false);
-      api('GET', '/api/admin/overview').then(renderOverview).catch(function (err) { setStatus($('view-status'), err.message, true); });
-    } else if (orderMatch) {
-      showDetail(decodeURIComponent(orderMatch[1]));
-    } else if (parsed.path === '/orders') {
-      setStatus($('view-status'), 'Loading orders…', false);
-      var query = parsed.params.toString();
-      api('GET', '/api/admin/orders' + (query ? '?' + query : '')).then(function (data) {
+    var p = parsed.path;
+    var m;
+    var query = parsed.params.toString();
+    var qs = query ? '?' + query : '';
+    if (p === '/' || p === '/overview') {
+      load('overview', '/api/admin/overview', renderOverview);
+    } else if ((m = /^\/orders\/([^/]+)$/.exec(p))) {
+      showDetail(decodeURIComponent(m[1]));
+    } else if (p === '/orders') {
+      load('orders', '/api/admin/orders' + qs, function (data) { renderOrders(parsed.params, data); });
+    } else if (p === '/signups') {
+      load('signups', '/api/admin/email-signups' + (parsed.params.get('archived') === '1' ? '?archived=1' : ''), function (data) { renderSignups(parsed.params, data.signups || []); });
+    } else if ((m = /^\/(quotes|reorders)\/([^/]+)$/.exec(p))) {
+      var kind = m[1] === 'quotes' ? 'quote' : 'reorder';
+      load(REQUESTS[kind].one.toLowerCase(), '/api/admin/records/' + kind + '/' + encodeURIComponent(decodeURIComponent(m[2])), function (data) { renderRequestDetail(kind, data); });
+    } else if (p === '/quotes' || p === '/reorders') {
+      var k = p === '/quotes' ? 'quote' : 'reorder';
+      load(REQUESTS[k].title.toLowerCase(), REQUESTS[k].api + qs, function (data) { renderRequests(k, parsed.params, data.requests || []); });
+    } else if ((m = /^\/approvals\/([^/]+)$/.exec(p))) {
+      load('approval', '/api/admin/proof-approvals/' + encodeURIComponent(decodeURIComponent(m[1])), function (data) { renderApprovalDetail(data.approval || {}); });
+    } else if (p === '/approvals') {
+      load('approval links', '/api/admin/proof-approvals' + (parsed.params.get('status') ? '?status=' + encodeURIComponent(parsed.params.get('status')) : ''), function (data) { renderApprovals(parsed.params, data.approvals || []); });
+    } else if (p === '/followups') {
+      setStatus($('view-status'), 'Loading follow-ups…', false);
+      Promise.all([api('GET', '/api/admin/proof-reminders'), api('GET', '/api/admin/review-requests')]).then(function (both) {
         setStatus($('view-status'), '', false);
-        renderOrders(parsed.params, data);
+        renderFollowups(both[0], both[1]);
       }).catch(function (err) { setStatus($('view-status'), err.message, true); });
-    } else if (parsed.path === '/signups') {
-      setStatus($('view-status'), 'Loading signups…', false);
-      api('GET', '/api/admin/email-signups').then(function (data) {
-        setStatus($('view-status'), '', false);
-        renderSignups(data.signups || []);
-      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
-    } else if (quoteMatch) {
-      setStatus($('view-status'), 'Loading quote request…', false);
-      api('GET', '/api/admin/quote-requests/' + encodeURIComponent(decodeURIComponent(quoteMatch[1]))).then(function (data) {
-        setStatus($('view-status'), '', false);
-        renderQuoteDetail(data.request || {});
-      }).catch(function (err) { clearView(); setStatus($('view-status'), err.message, true); });
-    } else if (parsed.path === '/quotes') {
-      setStatus($('view-status'), 'Loading quote requests…', false);
-      var open = parsed.params.get('needs_attention') === '1' ? '?needs_attention=1' : '';
-      api('GET', '/api/admin/quote-requests' + open).then(function (data) {
-        setStatus($('view-status'), '', false);
-        renderQuotes(parsed.params, data.requests || []);
-      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else if ((m = /^\/customers\/([^/]+)$/.exec(p))) {
+      load('customer', '/api/admin/customers?email=' + encodeURIComponent(decodeURIComponent(m[1])), renderCustomer);
+    } else if (p === '/customers') {
+      load('customers', '/api/admin/customers', function (data) { renderCustomers(data.customers || []); });
+    } else if (p === '/search') {
+      var term = parsed.params.get('q') || '';
+      if ($('top-search')) $('top-search').value = term;
+      load('results', '/api/admin/search?q=' + encodeURIComponent(term), function (data) { renderSearch(term, data); });
+    } else if (p === '/money') {
+      load('money', '/api/admin/money', renderMoney);
+    } else if (p === '/log') {
+      load('activity log', '/api/admin/log', function (data) { renderLog(data.entries || []); });
     } else {
       go('#/overview');
     }
@@ -1124,6 +1642,12 @@
     return api('GET', '/api/admin/orders/' + encodeURIComponent(id)).then(function (data) {
       fillSummary(data);
       renderThread(data);
+      var extra = $('order-extra');
+      if (extra) {
+        extra.textContent = '';
+        extra.appendChild(supplierCard(id, data));
+        extra.appendChild(notesCard('order', id, data.notes));
+      }
       return data;
     });
   }
@@ -1193,6 +1717,13 @@
       showGate('Could not reach the admin API.');
     });
   }
+
+  if ($('top-search-form')) $('top-search-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var term = $('top-search').value.trim();
+    if (term.length < 2) return;
+    go('#/search?q=' + encodeURIComponent(term));
+  });
 
   window.addEventListener('hashchange', render);
   boot();

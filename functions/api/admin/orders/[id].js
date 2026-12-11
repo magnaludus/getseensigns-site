@@ -13,6 +13,7 @@ import { getOrderById, loadBundle, evidencePacket, evidenceCore, recordHashOf } 
 import { listOrderFiles } from '../../../_lib/order-files.js';
 import { listOrderMessages, messageFiles } from '../../../_lib/order-messages.js';
 import { json, log } from '../../../_lib/util.js';
+import { getSupplier, listNotes, logAction } from '../../../_lib/admin-work.js';
 
 export async function detailHandler(request, env, now, context) {
   const db = await getDb(env);
@@ -32,6 +33,8 @@ export async function detailHandler(request, env, now, context) {
   return json({
     ok: true,
     archived: archive ? { archived_at: archive.archived_at, note: archive.note } : null,
+    supplier: await getSupplier(db, order.id),
+    notes: await listNotes(db, 'order', order.id),
     can_delete: deleteBlock(order, bundle.approval, disputes, archive) === null,
     order: Object.assign({}, order, { line_items_json: undefined, items: bundle.items, shipping: order.shipping_json ? JSON.parse(order.shipping_json) : null, shipping_json: undefined }),
     proofs: bundle.proofs.map((p) => ({ version: p.version, files: p.files, proof_hash: p.proof_hash, note: p.note, created_at: p.created_at })),
@@ -102,15 +105,17 @@ export async function deleteHandler(request, env, now, context) {
   const statements = [];
   const add = (sql, params) => statements.push(db.prepare(sql).bind(...params));
   for (const s of sessions) add('DELETE FROM order_upload_parts WHERE upload_id = ?', [s.id]);
-  for (const table of ['order_upload_sessions', 'order_files', 'order_messages', 'proofs', 'revisions', 'shipments', 'emails', 'order_archive']) {
+  for (const table of ['order_upload_sessions', 'order_files', 'order_messages', 'proofs', 'revisions', 'shipments', 'emails', 'order_archive', 'order_supplier']) {
     add('DELETE FROM ' + table + ' WHERE order_id = ?', [order.id]);
   }
+  add("DELETE FROM admin_notes WHERE kind = 'order' AND ref = ?", [order.id]);
   add('DELETE FROM design_proof_files WHERE ref = ?', [order.id]);
   add('DELETE FROM design_proof_requests WHERE ref = ?', [order.id]);
   add('DELETE FROM orders WHERE id = ?', [order.id]);
   await db.batch(statements);
   await deleteProofKeys(env, keys);
   log('order_deleted', { order: order.id, files: keys.length });
+  await logAction(db, context, now, 'delete', 'order', order.id, order.customer_email + ', ' + keys.length + ' files');
   return json({ ok: true, order_id: order.id, deleted: true, files_removed: keys.length });
 }
 

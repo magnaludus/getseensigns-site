@@ -47,12 +47,20 @@ export async function readJsonBody(request) {
   }
 }
 
+// Who is acting, for the admin log: the Access email, or "admin token".
+export function actorOf(context) {
+  const admin = context && context.admin;
+  return admin && admin.email ? admin.email : 'admin token';
+}
+
 export function guarded(handler) {
   return async (context) => {
     try {
-      const denied = await adminGuard(context.request, context.env, context.now instanceof Date ? context.now : new Date());
-      if (denied) return denied;
-      return await handler(context.request, context.env, context.now instanceof Date ? context.now : new Date(), context);
+      const now = context.now instanceof Date ? context.now : new Date();
+      const auth = await adminAuth(context.request, context.env, now);
+      if (!auth.ok) return auth.response;
+      context.admin = { auth: auth.auth, email: auth.email };
+      return await handler(context.request, context.env, now, context);
     } catch (err) {
       console.error('admin handler failed: ' + err.message);
       return json({ ok: false, error: 'server error' }, 500);
