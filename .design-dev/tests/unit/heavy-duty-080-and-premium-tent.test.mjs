@@ -63,18 +63,11 @@ test('the stronger frame quote button opens the site quote form (posts to /api/q
   assert.doesNotMatch(js, /mailto/i);
 });
 
-test('the Black Friday bar comes from site.js, shows only Nov 27 12:00 AM ET to the end of Nov 30 ET, and names the real code', () => {
+test('the Black Friday 2026 sale is over: no sale bar or code left on the site', () => {
   const js = read('assets/site.js');
-  assert.match(js, /Date\.parse\('2026-11-27T05:00:00Z'\)/);
-  assert.match(js, /Date\.parse\('2026-12-01T05:00:00Z'\)/);
-  assert.equal(Date.parse('2026-11-27T05:00:00Z'), Date.parse('2026-11-27T00:00:00-05:00'));
-  assert.equal(Date.parse('2026-12-01T05:00:00Z'), Date.parse('2026-12-01T00:00:00-05:00'));
-  assert.match(js, /\$50 off<\/b> orders of \$500 or more with code <b>BLACKFRIDAY50<\/b>/);
-  assert.match(js, /<b>free 6 ft table cover<\/b> printed to match every canopy tent/);
+  assert.doesNotMatch(js, /BLACKFRIDAY50|bf-bar|Black Friday/);
   for (const page of ['index.html', 'custom-canopy-tents/index.html', 'event-booth-bundles/index.html']) {
-    const html = read(page);
-    assert.ok(html.includes('site.js'), `${page} loads site.js`);
-    assert.doesNotMatch(html, /BLACKFRIDAY50/, `${page} itself is unchanged by the sale`);
+    assert.doesNotMatch(read(page), /BLACKFRIDAY50/, page);
   }
 });
 

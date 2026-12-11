@@ -138,3 +138,17 @@
   .adm-nav a[aria-current="page"]{outline:3px solid CanvasText}
   .adm-stat,.adm-card,.adm-money div{border-color:CanvasText}
 }
+/* Keep short values on one line: status pills, reference numbers, dates and money. A pill that must wrap (very narrow
+   screen) wraps as one rounded block instead of breaking into ragged pieces. */
+.adm-pill{display:inline-block;white-space:nowrap;line-height:1.35;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.adm-table tbody th,.adm-table tbody th a{white-space:nowrap}
+.adm-table td[data-label="When"],.adm-table td[data-label="Created"],.adm-table td[data-label="Updated"],.adm-table td[data-label="Activity"],.adm-table td[data-label="Last seen"],.adm-table td[data-label="Signed up"],.adm-table td[data-label="Total"],.adm-table td[data-label="Paid"],.adm-table td[data-label="Status"],.adm-table td[data-label="Shop email"]{white-space:nowrap}
+.adm-table thead th{white-space:nowrap}
+@container (width < 40rem){
+  .adm-table td,.adm-table tbody th{white-space:normal}
+  .adm-pill{white-space:normal;text-align:start}
+}
+.adm-table td[data-label="Product"],.adm-table td[data-label="Organization"],.adm-table td[data-label="Customer"],.adm-table td[data-label="Details"],.adm-table td[data-label="History"]{min-width:11rem}
+@container (width < 40rem){
+  .adm-table td{min-width:0}
+}
