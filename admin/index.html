@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orders admin | Get Seen Signs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Admin | Get Seen Signs</title>
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#14161A">
@@ -12,99 +12,119 @@
 <link rel="stylesheet" href="/assets/style.css">
 <link rel="stylesheet" href="/admin/admin.css">
 </head>
-<body>
-<header class="nav">
-  <div class="wrap nav-in">
-    <a class="nav-logo" href="/" aria-label="Get Seen Signs home"><img src="/assets/brand/getseen-wordmark-only-for-dark-bg.svg" alt="Get Seen Signs" width="150" height="58"></a>
-    <span class="adm-tag">Orders admin</span>
-  </div>
-</header>
-<main class="adm">
-  <h1>Orders</h1>
-  <p class="adm-note">Private page. Paste your admin token once; it stays in this browser tab only and is never saved on the site.</p>
+<body class="adm-body">
+<a class="skip" href="#main">Skip to content</a>
+<p id="boot" class="adm-boot" role="status">Loading…</p>
 
-  <section class="adm-card">
-    <h2>Admin token</h2>
+<div id="shell" class="adm-shell" hidden>
+  <header class="adm-top">
+    <div class="adm-top-in">
+      <a class="adm-logo" href="#/overview" aria-label="Get Seen Signs admin, overview"><img src="/assets/brand/getseen-wordmark-only-for-dark-bg.svg" alt="" width="150" height="58"></a>
+      <p id="who" class="adm-who"></p>
+    </div>
+  </header>
+  <div class="adm-frame">
+    <nav class="adm-nav" aria-label="Dashboard">
+      <a href="#/overview" data-route="/overview">Overview</a>
+      <a href="#/orders" data-route="/orders">Orders</a>
+      <a href="#/signups" data-route="/signups">Signups</a>
+      <a href="#/quotes" data-route="/quotes">Quotes</a>
+    </nav>
+    <main id="main" class="adm-main">
+      <p id="view-status" class="adm-status" role="status"></p>
+      <div id="view"></div>
+    </main>
+  </div>
+  <div id="park" hidden>
+    <section class="adm-card" id="create-card">
+      <details>
+        <summary>New order and proof</summary>
+        <form id="create-form" class="adm-grid">
+          <label>Customer email<input type="email" id="c-email" required autocomplete="email"></label>
+          <label>Customer name<input type="text" id="c-name" autocomplete="name"></label>
+          <label class="wide">Proof image link(s), one per line (https, png / jpg / webp / gif)<textarea id="c-proof" rows="2" required></textarea></label>
+          <label class="wide">Items, one per line<textarea id="c-items" rows="4" required placeholder="banner-13oz-3x6 x 2&#10;Custom 4x8 wrap | 1 | 149.00&#10;Shipping | 1 | 25.00"></textarea></label>
+          <p class="adm-help wide">A catalog item is <code>sku x quantity</code> (like <code>banner-13oz-3x6 x 2</code>) and uses the saved Stripe price. A custom line is <code>Name | quantity | price in dollars</code>. A line named Shipping adds a shipping charge.</p>
+          <label class="wide">Note under the proof (optional)<input type="text" id="c-note"></label>
+          <div class="wide"><button class="btn btn-y" type="submit">Create order and email proof</button></div>
+        </form>
+        <div id="create-result" class="adm-result" role="status"></div>
+      </details>
+    </section>
+
+    <section class="adm-card" id="proof-card">
+      <h2 id="send-proof-h">Send the proof</h2>
+      <p class="adm-help">Orders from the website start as <b>awaiting_proof</b> (shown as needs proof). Choose the proof file or paste a link, and the customer gets the proof email. The same form sends a new proof after a change request.</p>
+      <form id="proof-form" class="adm-grid" aria-labelledby="send-proof-h">
+        <label for="p-order">Order number<input type="text" id="p-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+        <div class="wide adm-drop" id="p-drop">
+          <label for="p-file">Proof file<input type="file" id="p-file" name="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.pdf" aria-describedby="p-file-help"></label>
+          <p class="adm-help" id="p-file-help">Drop a PNG, JPEG, WebP, GIF or PDF here, or choose a file. 20 MB max. A link still works if you already have one.</p>
+          <p class="adm-help" id="p-drop-state" aria-live="polite"></p>
+          <div id="p-preview"></div>
+        </div>
+        <label class="wide" for="p-video">Walkaround video, optional<input type="file" id="p-video" name="proof_video" accept="video/mp4,video/webm,.mp4,.webm" aria-describedby="p-video-help"></label>
+        <p class="adm-help wide" id="p-video-help">MP4 or WebM, up to 100 MB. It plays on the proof page and the proof email links to it. Sent in parts.</p>
+        <label class="wide" for="p-url">Or paste a proof image link<input type="url" id="p-url" name="proof_image_url" inputmode="url" placeholder="https://" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="p-file-help"></label>
+        <label class="wide" for="p-note">Note under the proof (optional)<input type="text" id="p-note" name="proof_note" maxlength="500"></label>
+        <div class="wide"><button class="btn btn-y btn-sm" id="p-submit" type="submit">Send proof and email customer</button></div>
+      </form>
+      <div id="proof-result" class="adm-result" role="status"></div>
+    </section>
+
+    <section class="adm-card" id="track-card">
+      <h2>Tracking and delivery</h2>
+      <form id="track-form" class="adm-grid">
+        <label for="t-order">Order number<input type="text" id="t-order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+        <label for="t-carrier">Carrier (UPS, USPS, FedEx, DHL, ...)<input type="text" id="t-carrier" required autocomplete="off"></label>
+        <label for="t-number">Tracking number<input type="text" id="t-number" required autocomplete="off"></label>
+        <label for="t-url">Tracking link (optional)<input type="url" id="t-url" inputmode="url" placeholder="https://" autocomplete="off"></label>
+        <div class="wide"><button class="btn btn-line btn-sm" type="submit">Save tracking and email customer</button></div>
+      </form>
+      <div id="track-result" class="adm-result" role="status"></div>
+      <div class="adm-actions">
+        <button class="btn btn-line btn-sm" id="mark-delivered" type="button">Mark delivered</button>
+        <button class="btn btn-line btn-sm" id="send-review" type="button">Send review request</button>
+      </div>
+      <p class="adm-help">Mark delivered records the time and sends nothing. The review request emails the customer once, after the order has shipped.</p>
+      <div id="deliver-result" class="adm-result" role="status"></div>
+    </section>
+
+    <section class="adm-card" id="thread-card">
+      <h2 id="msg-h">Messages and files</h2>
+      <p class="adm-help">A message emails the customer a link back to their proof page. Art and video they sent are listed here.</p>
+      <form id="msg-form" class="adm-grid" aria-labelledby="msg-h">
+        <label for="m-order">Order number<input type="text" id="m-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
+        <label class="wide" for="m-body">Message<textarea id="m-body" name="body" rows="4" maxlength="2000" aria-describedby="m-help"></textarea></label>
+        <p class="adm-help wide" id="m-help">2000 characters at most. Write a message, attach a file, or both.</p>
+        <label class="wide" for="m-file">Attach files<input type="file" id="m-file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.svg,.ai,.eps,.mp4,.mov,.webm,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,application/pdf,video/mp4,video/quicktime,video/webm" aria-describedby="m-file-help"></label>
+        <p class="adm-help wide" id="m-file-help">PNG, JPEG, WebP, GIF, PDF, SVG, AI, or EPS up to 50 MB. MP4, MOV, or WebM up to 100 MB. Uploaded in 8 MB parts.</p>
+        <label class="wide" for="m-proof-video"><input type="checkbox" id="m-proof-video"> This video is a proof walkaround (MP4 or WebM, plays on the proof page)</label>
+        <div class="wide"><button class="btn btn-line btn-sm" id="m-submit" type="submit">Send message</button></div>
+      </form>
+      <div id="message-progress-wrap" hidden>
+        <label for="message-progress">Upload progress</label>
+        <progress id="message-progress" max="1" value="0"></progress>
+      </div>
+      <div id="m-result" class="adm-result" role="status"></div>
+      <div id="m-thread"></div>
+      <div id="m-files"></div>
+    </section>
+  </div>
+</div>
+
+<section id="gate" class="adm-gate" hidden>
+  <div class="adm-card">
+    <h1>Admin</h1>
+    <p class="adm-note">Paste your admin token once. It stays in this browser tab only and is never saved on the site.</p>
     <form id="token-form" class="adm-row">
       <label>Token<input type="password" id="token" autocomplete="off" required></label>
       <button class="btn btn-y btn-sm" type="submit">Use token</button>
     </form>
     <p id="token-status" class="adm-status" role="status"></p>
-  </section>
-
-  <section class="adm-card">
-    <h2>1. New order and proof</h2>
-    <form id="create-form" class="adm-grid">
-      <label>Customer email<input type="email" id="c-email" required></label>
-      <label>Customer name (shown on the approval form)<input type="text" id="c-name"></label>
-      <label class="wide">Proof image link(s), one per line (https, png / jpg / webp / gif)<textarea id="c-proof" rows="2" required></textarea></label>
-      <label class="wide">Items, one per line<textarea id="c-items" rows="4" required placeholder="banner-13oz-3x6 x 2&#10;Custom 4x8 wrap | 1 | 149.00&#10;Shipping | 1 | 25.00"></textarea></label>
-      <p class="adm-help wide">A catalog item is <code>sku x quantity</code> (like <code>banner-13oz-3x6 x 2</code>) and uses the saved Stripe price. A custom line is <code>Name | quantity | price in dollars</code>. A line named Shipping adds a shipping charge.</p>
-      <label class="wide">Note under the proof (optional)<input type="text" id="c-note"></label>
-      <div class="wide"><button class="btn btn-y" type="submit">Create order and email proof</button></div>
-    </form>
-    <div id="create-result" class="adm-result" role="status"></div>
-  </section>
-
-  <section class="adm-card">
-    <h2 id="send-proof-h">2. Send the proof</h2>
-    <p class="adm-help">Orders from the website start as <b>awaiting_proof</b> (shown as "needs proof" below). Click the order in the list, choose the proof file (or paste a link), and the customer gets the proof email with their approval link. The same form sends a new proof after a revision request.</p>
-    <form id="proof-form" class="adm-grid" aria-labelledby="send-proof-h">
-      <label for="p-order">Order number<input type="text" id="p-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
-      <div class="wide adm-drop" id="p-drop">
-        <label for="p-file">Proof file<input type="file" id="p-file" name="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.pdf" aria-describedby="p-file-help"></label>
-        <p class="adm-help" id="p-file-help">Drop a PNG, JPEG, WebP, GIF or PDF here, or choose a file. 20 MB max. A link still works if you already have one.</p>
-        <p class="adm-help" id="p-drop-state" aria-live="polite"></p>
-        <div id="p-preview"></div>
-      </div>
-      <label class="wide" for="p-video">Walkaround video, optional<input type="file" id="p-video" name="proof_video" accept="video/mp4,video/webm,.mp4,.webm" aria-describedby="p-video-help"></label>
-      <p class="adm-help wide" id="p-video-help">MP4 or WebM, up to 100 MB. It plays on the proof page and the proof email links to it. Sent in parts.</p>
-      <label class="wide" for="p-url">Or paste a proof image link<input type="url" id="p-url" name="proof_image_url" inputmode="url" placeholder="https://" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="p-file-help"></label>
-      <div class="wide"><button class="btn btn-line btn-sm" id="p-submit" type="submit">Send proof and email customer</button></div>
-    </form>
-    <div id="proof-result" class="adm-result" role="status"></div>
-  </section>
-
-  <section class="adm-card">
-    <h2>3. Add tracking</h2>
-    <form id="track-form" class="adm-grid">
-      <label>Order number<input type="text" id="t-order" placeholder="GS-XXXXXXXX" required></label>
-      <label>Carrier (UPS, USPS, FedEx, DHL, ...)<input type="text" id="t-carrier" required></label>
-      <label>Tracking number<input type="text" id="t-number" required></label>
-      <label>Tracking link (optional)<input type="text" id="t-url"></label>
-      <div class="wide"><button class="btn btn-line btn-sm" type="submit">Save tracking and email customer</button></div>
-    </form>
-    <div id="track-result" class="adm-result" role="status"></div>
-  </section>
-
-  <section class="adm-card" id="thread-card">
-    <h2 id="msg-h">4. Messages and files</h2>
-    <p class="adm-help">Click an order in the list. A message emails the customer a link back to their proof page. Art and video they sent are listed here. A walkaround plays on their proof page.</p>
-    <form id="msg-form" class="adm-grid" aria-labelledby="msg-h">
-      <label for="m-order">Order number<input type="text" id="m-order" name="order" placeholder="GS-XXXXXXXX" required maxlength="11" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false"></label>
-      <label class="wide" for="m-body">Message<textarea id="m-body" name="body" rows="4" maxlength="2000" aria-describedby="m-help"></textarea></label>
-      <p class="adm-help wide" id="m-help">2000 characters at most. Write a message, attach a file, or both.</p>
-      <label class="wide" for="m-file">Attach files<input type="file" id="m-file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.svg,.ai,.eps,.mp4,.mov,.webm,image/png,image/jpeg,image/webp,image/gif,image/svg+xml,application/pdf,video/mp4,video/quicktime,video/webm" aria-describedby="m-file-help"></label>
-      <p class="adm-help wide" id="m-file-help">PNG, JPEG, WebP, GIF, PDF, SVG, AI, or EPS up to 50 MB. MP4, MOV, or WebM up to 100 MB. Uploaded in 8 MB parts.</p>
-      <label class="wide" for="m-proof-video"><input type="checkbox" id="m-proof-video"> This video is a proof walkaround (MP4 or WebM, plays on the proof page)</label>
-      <div class="wide"><button class="btn btn-line btn-sm" id="m-submit" type="submit">Send message</button></div>
-    </form>
-    <div id="message-progress-wrap" hidden>
-      <label for="message-progress">Upload progress</label>
-      <progress id="message-progress" max="1" value="0"></progress>
-    </div>
-    <div id="m-result" class="adm-result" role="status"></div>
-    <div id="m-thread"></div>
-    <div id="m-files"></div>
-  </section>
-
-  <section class="adm-card">
-    <h2>Recent orders</h2>
-    <p class="adm-help">Click a row to fill in the order number above.</p>
-    <p><button class="btn btn-line btn-sm" id="refresh" type="button">Refresh list</button></p>
-    <div class="adm-scroll"><table class="adm-table"><thead><tr><th>Order</th><th>Status</th><th>Customer</th><th>Total</th><th>Created</th></tr></thead><tbody id="orders"></tbody></table></div>
-  </section>
-</main>
+  </div>
+</section>
+<noscript><p class="adm-boot">This dashboard needs JavaScript.</p></noscript>
 <script src="/assets/order/upload.js" defer></script>
 <script src="/admin/admin.js" defer></script>
 </body>

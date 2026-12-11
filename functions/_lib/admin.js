@@ -1,19 +1,38 @@
-// Admin endpoints: a single bearer token (ADMIN_TOKEN) and JSON bodies.
+// Admin endpoints: bearer ADMIN_TOKEN, and Cloudflare Access when that is configured.
+// JSON bodies. Access is checked first. A valid Access email is enough on its own. Otherwise the
+// bearer token is required, exactly as before. When CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are
+// unset, the JWT is ignored and only the token is checked.
 
+import { accessAdmin } from './access.js';
 import { json, safeEqual } from './util.js';
 
 const MIN_TOKEN_LENGTH = 16;
 const MAX_BODY = 65536;
 
-// Returns null when the caller is allowed, otherwise the Response to send. Fails closed when no usable
-// ADMIN_TOKEN is configured.
-export async function adminGuard(request, env) {
+// Null when the bearer token matches. 503 when ADMIN_TOKEN is missing or shorter than 16 characters.
+// 401 otherwise. This is the whole check when Access is not configured.
+async function tokenGuard(request, env) {
   const configured = env && env.ADMIN_TOKEN;
   if (typeof configured !== 'string' || configured.length < MIN_TOKEN_LENGTH) return json({ ok: false, error: 'admin is not configured' }, 503);
   const header = request.headers.get('Authorization') || '';
   const m = /^Bearer\s+(.+)$/i.exec(header);
   if (!m || !(await safeEqual(m[1].trim(), configured))) return json({ ok: false, error: 'unauthorized' }, 401, { 'WWW-Authenticate': 'Bearer' });
   return null;
+}
+
+// { ok, auth, email } or { ok:false, response }. auth is "access" or "token". email is set only for Access.
+export async function adminAuth(request, env, now) {
+  const access = await accessAdmin(request, env, now);
+  if (access.allow) return { ok: true, auth: 'access', email: access.email };
+  const denied = await tokenGuard(request, env);
+  if (denied) return { ok: false, response: denied };
+  return { ok: true, auth: 'token', email: null };
+}
+
+// Returns null when the caller is allowed, otherwise the Response to send.
+export async function adminGuard(request, env, now) {
+  const auth = await adminAuth(request, env, now);
+  return auth.ok ? null : auth.response;
 }
 
 export async function readJsonBody(request) {
@@ -31,7 +50,7 @@ export async function readJsonBody(request) {
 export function guarded(handler) {
   return async (context) => {
     try {
-      const denied = await adminGuard(context.request, context.env);
+      const denied = await adminGuard(context.request, context.env, context.now instanceof Date ? context.now : new Date());
       if (denied) return denied;
       return await handler(context.request, context.env, context.now instanceof Date ? context.now : new Date(), context);
     } catch (err) {

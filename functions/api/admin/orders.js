@@ -1,6 +1,15 @@
 // Admin: POST /api/admin/orders creates an order with its first proof and emails the proof link.
-//        GET  /api/admin/orders lists recent orders.
-// Auth: Authorization: Bearer <ADMIN_TOKEN>.
+//        GET  /api/admin/orders lists orders.
+// Auth: Authorization: Bearer <ADMIN_TOKEN>, or a Cloudflare Access JWT when that is configured.
+//
+// GET query (all optional):
+//   q       search order number, customer name, email, or item text (80 characters)
+//   status  awaiting_proof, proof_sent, revision_requested, approved, paid, shipped, or delivered
+//           (delivered is a shipped order with a delivery time; shipped then means not delivered yet)
+//   from, to   created-on dates, YYYY-MM-DD, inclusive
+//   sort    created (default), updated, activity, total, status, customer
+//   dir     desc (default) or asc
+//   limit   1 to 500, default 100
 //
 // POST body (JSON):
 //   customer_email   required
@@ -14,7 +23,8 @@
 // Answers 201 {ok, order_id, proof_url, order_url, email: {sent}}.
 
 import { guarded, readJsonBody } from '../../_lib/admin.js';
-import { getDb, all } from '../../_lib/db.js';
+import { listOrders } from '../../_lib/admin-dashboard.js';
+import { getDb } from '../../_lib/db.js';
 import { createOrder, linksFor } from '../../_lib/orders.js';
 import { sendOrderEmail } from '../../_lib/emails.js';
 import { baseUrl, json, log } from '../../_lib/util.js';
@@ -34,8 +44,9 @@ export async function createHandler(request, env, now) {
 
 export async function listHandler(request, env) {
   const db = await getDb(env);
-  const rows = await all(db, 'SELECT id, status, customer_email, customer_name, subtotal_cents, revisions_used, created_at, updated_at, paid_at FROM orders ORDER BY created_at DESC LIMIT 100', []);
-  return json({ ok: true, orders: rows });
+  const listed = await listOrders(db, request);
+  if (listed.error) return json({ ok: false, error: listed.error }, 400);
+  return json({ ok: true, orders: listed.orders, match_count: listed.match_count, sort: listed.sort, dir: listed.dir });
 }
 
 export const onRequestPost = guarded(createHandler);

@@ -2,33 +2,681 @@
   'use strict';
   var KEY = 'gss-admin-token';
   var $ = function (id) { return document.getElementById(id); };
-  var token = sessionStorage.getItem(KEY) || '';
+  var token = '';
+  var authMode = '';
+  var lastPath = '';
+  var pendingFocus = false;
 
-  function setStatus(el, text, bad) {
-    el.textContent = text;
-    el.classList.toggle('bad', !!bad);
+  var STATUS_LABEL = {
+    awaiting_proof: 'needs proof',
+    proof_sent: 'Proof sent',
+    revision_requested: 'Changes requested',
+    approved: 'Approved',
+    paid: 'Paid, in production',
+    shipped: 'Shipped',
+    delivered: 'Delivered',
+  };
+
+  function el(tag, attrs, kids) {
+    var node = document.createElement(tag);
+    attrs = attrs || {};
+    Object.keys(attrs).forEach(function (key) {
+      var value = attrs[key];
+      if (value == null || value === false) return;
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = value;
+      else if (key === 'for') node.htmlFor = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    });
+    (kids || []).forEach(function (kid) {
+      if (kid == null || kid === false) return;
+      node.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid);
+    });
+    return node;
+  }
+
+  function setStatus(node, text, bad) {
+    if (!node) return;
+    node.textContent = text || '';
+    node.classList.toggle('bad', !!bad);
+  }
+
+  function money(cents) {
+    var n = Number(cents) || 0;
+    return (n < 0 ? '-$' : '$') + (Math.abs(n) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function when(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(d);
+  }
+
+  function statusText(order) {
+    if (order && order.delivered_at) return STATUS_LABEL.delivered;
+    var status = order && order.status ? order.status : order;
+    return STATUS_LABEL[status] || status || '';
+  }
+
+  function authHeaders() {
+    if (authMode === 'access' || !token) return {};
+    return { Authorization: 'Bearer ' + token };
+  }
+
+  function readJson(res) {
+    return res.json().catch(function () { return {}; }).then(function (data) {
+      return { res: res, data: data };
+    });
   }
 
   function api(method, path, body, form) {
-    if (!token) return Promise.reject(new Error('Enter your admin token first.'));
-    var headers = { Authorization: 'Bearer ' + token };
+    if (authMode !== 'access' && !token) return Promise.reject(new Error('Enter your admin token first.'));
+    var headers = authHeaders();
     var payload;
     if (form) payload = form;
     else if (body) {
-      headers['Content-Type'] = 'application/json';
+      headers = Object.assign({ 'Content-Type': 'application/json' }, headers);
       payload = JSON.stringify(body);
     }
-    return fetch(path, {
-      method: method,
-      headers: headers,
-      body: payload,
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok || data.ok === false) throw new Error(data.error || 'Request failed (' + res.status + ')');
-        return data;
-      });
+    return fetch(path, { method: method, headers: headers, body: payload }).then(readJson).then(function (out) {
+      if (!out.res.ok || out.data.ok === false) throw new Error(out.data.error || 'Request failed (' + out.res.status + ')');
+      return out.data;
     });
   }
+
+  function parseHash() {
+    var raw = (location.hash || '#/overview').replace(/^#/, '');
+    if (raw.charAt(0) !== '/') raw = '/' + raw;
+    var q = raw.indexOf('?');
+    var path = (q === -1 ? raw : raw.slice(0, q)).replace(/\/+$/, '') || '/';
+    var params = new URLSearchParams(q === -1 ? '' : raw.slice(q + 1));
+    return { path: path, params: params };
+  }
+
+  function go(hash) {
+    if (location.hash === hash) render();
+    else location.hash = hash;
+  }
+
+  function markNav(path) {
+    document.querySelectorAll('.adm-nav a').forEach(function (link) {
+      var route = link.getAttribute('data-route');
+      var on = path === route || (route === '/orders' && path.indexOf('/orders/') === 0);
+      if (on) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+  }
+
+  function takeFocus() {
+    if (!pendingFocus) return;
+    pendingFocus = false;
+    var heading = $('view') && $('view').querySelector('h1');
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus();
+  }
+
+  function parkTools() {
+    ['create-card', 'proof-card', 'track-card', 'thread-card'].forEach(function (id) {
+      var node = $(id);
+      if (node && node.parentNode !== $('park')) $('park').appendChild(node);
+    });
+  }
+
+  function clearView() {
+    parkTools();
+    $('view').textContent = '';
+    setStatus($('view-status'), '', false);
+  }
+
+  function showApp(data) {
+    $('boot').hidden = true;
+    $('gate').hidden = true;
+    $('shell').hidden = false;
+    var who = $('who');
+    who.textContent = '';
+    if (data.auth === 'access' && data.email) {
+      who.appendChild(document.createTextNode('Signed in as ' + data.email + ' '));
+      who.appendChild(el('a', { href: '/cdn-cgi/access/logout', text: 'Log out' }));
+    } else {
+      who.appendChild(document.createTextNode('Signed in with admin token. '));
+      var forget = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: 'Forget token' });
+      forget.addEventListener('click', function () {
+        token = '';
+        authMode = '';
+        sessionStorage.removeItem(KEY);
+        showGate('');
+      });
+      who.appendChild(forget);
+    }
+  }
+
+  function showGate(message) {
+    $('boot').hidden = true;
+    $('shell').hidden = true;
+    $('gate').hidden = false;
+    if (message) setStatus($('token-status'), message, true);
+    var field = $('token');
+    if (field) field.focus();
+  }
+
+  function safeUrl(value) {
+    try {
+      var url = new URL(value, location.origin);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+      if (url.protocol === 'http:' && url.origin !== location.origin) return '';
+      return url.href;
+    } catch (err) {
+      return '';
+    }
+  }
+
+  var COUNT_CARDS = [
+    ['awaiting_proof', 'New', 'needs proof'],
+    ['proof_sent', 'Proof sent', ''],
+    ['revision_requested', 'Changes requested', ''],
+    ['approved', 'Approved', ''],
+    ['paid', 'Paid, in production', ''],
+    ['shipped', 'Shipped', ''],
+    ['delivered', 'Delivered', ''],
+  ];
+
+  function actionList(title, rows, empty) {
+    var card = el('section', { class: 'adm-card' }, [el('h2', { text: title })]);
+    if (!rows || !rows.length) {
+      card.appendChild(el('p', { class: 'adm-help', text: empty }));
+      return card;
+    }
+    rows.forEach(function (row) {
+      var bits = [row.customer_name || row.customer_email || 'Customer'];
+      if (row.product) bits.push(row.product);
+      if (row.snippet) bits.push(row.snippet);
+      card.appendChild(el('a', { class: 'adm-action', href: '#/orders/' + encodeURIComponent(row.id) }, [
+        el('b', { text: row.id + ' · ' + when(row.created_at) }),
+        el('span', { text: bits.join(' — ') }),
+      ]));
+    });
+    return card;
+  }
+
+  function renderOverview(data) {
+    document.title = 'Overview | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Overview' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'Times are Central. A paid order is in production until it ships.' }));
+    var stats = el('div', { class: 'adm-stats' });
+    COUNT_CARDS.forEach(function (card) {
+      var count = data.counts && data.counts[card[0]];
+      stats.appendChild(el('a', { class: 'adm-stat', href: '#/orders?status=' + card[0] }, [
+        el('strong', { text: String(count || 0) }),
+        el('span', { text: card[1] + (card[2] ? ' · ' + card[2] : '') }),
+      ]));
+    });
+    var quotes = data.quote_requests || {};
+    stats.appendChild(el('a', { class: 'adm-stat', href: '#/quotes' }, [
+      el('strong', { text: String(quotes.total || 0) }),
+      el('span', { text: 'Quote requests' + (quotes.needs_attention ? ' · ' + quotes.needs_attention + ' not emailed' : '') }),
+    ]));
+    view.appendChild(stats);
+    var revenue = data.revenue || {};
+    view.appendChild(el('h2', { text: 'Paid' }));
+    view.appendChild(el('div', { class: 'adm-money' }, [
+      el('div', {}, [el('strong', { text: money(revenue.week_cents) }), el('span', { text: 'This week' })]),
+      el('div', {}, [el('strong', { text: money(revenue.month_cents) }), el('span', { text: 'This month' })]),
+      el('div', {}, [el('strong', { text: money(revenue.all_time_cents) }), el('span', { text: 'All time' })]),
+    ]));
+    var needs = data.needs_action || {};
+    var split = el('div', { class: 'adm-split' });
+    split.appendChild(actionList('New orders without a proof', needs.new_without_proof, 'No new orders are waiting on a proof.'));
+    split.appendChild(actionList('Messages waiting on a reply', needs.messages_awaiting_reply, 'No customer messages are waiting.'));
+    split.appendChild(actionList('Approved, not paid', needs.approved_not_paid, 'No approved orders are waiting on payment.'));
+    split.appendChild(actionList('Paid, no tracking', needs.paid_no_tracking, 'Every paid order has tracking, or none are paid yet.'));
+    view.appendChild(split);
+    var signupCard = el('section', { class: 'adm-card' }, [el('h2', { text: 'Recent email signups' })]);
+    var signups = data.recent_signups || [];
+    if (!signups.length) signupCard.appendChild(el('p', { class: 'adm-help', text: 'No signups yet.' }));
+    signups.forEach(function (row) {
+      signupCard.appendChild(el('p', {}, [
+        el('b', { text: row.email }),
+        document.createTextNode(' · ' + when(row.created_at) + (row.source ? ' · ' + row.source : '')),
+      ]));
+    });
+    signupCard.appendChild(el('p', {}, [el('a', { href: '#/signups', text: 'All signups' })]));
+    view.appendChild(signupCard);
+    takeFocus();
+  }
+
+  function sortButtons(params) {
+    var current = (params.get('sort') || 'created') + ':' + (params.get('dir') || 'desc');
+    var columns = [
+      ['created', 'Order'],
+      ['customer', 'Customer'],
+      ['activity', 'Activity'],
+      ['total', 'Total'],
+      ['status', 'Status'],
+    ];
+    return columns.map(function (col) {
+      var dir = params.get('sort') === col[0] && (params.get('dir') || 'desc') === 'asc' ? 'desc' : 'asc';
+      if (params.get('sort') !== col[0] && (col[0] === 'created' || col[0] === 'activity' || col[0] === 'total')) dir = 'desc';
+      if (params.get('sort') !== col[0]) dir = col[0] === 'customer' || col[0] === 'status' ? 'asc' : 'desc';
+      var th = el('th', { scope: 'col' });
+      if (params.get('sort') === col[0] || (!params.get('sort') && col[0] === 'created')) {
+        th.setAttribute('aria-sort', (params.get('dir') || 'desc') === 'asc' ? 'ascending' : 'descending');
+      }
+      var button = el('button', { type: 'button', text: col[1], 'aria-description': 'Sortable' });
+      button.addEventListener('click', function () {
+        var next = new URLSearchParams(params);
+        var active = (next.get('sort') || 'created') === col[0];
+        var nowDir = next.get('dir') || 'desc';
+        next.set('sort', col[0]);
+        next.set('dir', active ? (nowDir === 'asc' ? 'desc' : 'asc') : dir);
+        go(ordersHash(next));
+      });
+      th.appendChild(button);
+      return th;
+    });
+  }
+
+  function ordersHash(params) {
+    var q = new URLSearchParams();
+    ['q', 'status', 'from', 'to', 'sort', 'dir'].forEach(function (key) {
+      var value = params.get(key);
+      if (!value) return;
+      if (key === 'sort' && value === 'created' && (params.get('dir') || 'desc') === 'desc') return;
+      if (key === 'dir' && value === 'desc' && (params.get('sort') || 'created') === 'created') return;
+      q.set(key, value);
+    });
+    var text = q.toString();
+    return '#/orders' + (text ? '?' + text : '');
+  }
+
+  function renderOrders(params, data) {
+    document.title = 'Orders | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Orders' }));
+    var form = el('form', { class: 'adm-filters' });
+    var search = el('input', { type: 'search', name: 'q', value: params.get('q') || '', placeholder: 'Name, email, order, product' });
+    var status = el('select', { name: 'status' });
+    [
+      ['', 'All statuses'],
+      ['awaiting_proof', 'needs proof'],
+      ['proof_sent', 'Proof sent'],
+      ['revision_requested', 'Changes requested'],
+      ['approved', 'Approved'],
+      ['paid', 'Paid, in production'],
+      ['shipped', 'Shipped'],
+      ['delivered', 'Delivered'],
+    ].forEach(function (pair) {
+      var opt = el('option', { value: pair[0], text: pair[1] });
+      if ((params.get('status') || '') === pair[0]) opt.selected = true;
+      status.appendChild(opt);
+    });
+    var sort = el('select', { name: 'sort' });
+    [
+      ['created:desc', 'Newest'],
+      ['created:asc', 'Oldest'],
+      ['activity:desc', 'Latest activity'],
+      ['total:desc', 'Total, high to low'],
+      ['total:asc', 'Total, low to high'],
+      ['customer:asc', 'Customer A to Z'],
+      ['status:asc', 'Status'],
+    ].forEach(function (pair) {
+      var opt = el('option', { value: pair[0], text: pair[1] });
+      var current = (params.get('sort') || 'created') + ':' + (params.get('dir') || 'desc');
+      if (current === pair[0]) opt.selected = true;
+      sort.appendChild(opt);
+    });
+    form.appendChild(el('label', { text: 'Search' }, [search]));
+    form.appendChild(el('label', { text: 'Status' }, [status]));
+    form.appendChild(el('label', { text: 'From' }, [el('input', { type: 'date', name: 'from', value: params.get('from') || '' })]));
+    form.appendChild(el('label', { text: 'To' }, [el('input', { type: 'date', name: 'to', value: params.get('to') || '' })]));
+    form.appendChild(el('label', { text: 'Sort' }, [sort]));
+    form.appendChild(el('button', { class: 'btn btn-y btn-sm', type: 'submit', text: 'Apply' }));
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var next = new URLSearchParams();
+      var fields = new FormData(form);
+      ['q', 'status', 'from', 'to'].forEach(function (key) {
+        var value = String(fields.get(key) || '').trim();
+        if (value) next.set(key, value);
+      });
+      var chosen = String(fields.get('sort') || 'created:desc').split(':');
+      next.set('sort', chosen[0] || 'created');
+      next.set('dir', chosen[1] || 'desc');
+      go(ordersHash(next));
+    });
+    view.appendChild(form);
+
+    var orders = (data && data.orders) || [];
+    view.appendChild(el('p', { class: 'adm-help', text: orders.length + ' shown' + (data && data.match_count > orders.length ? ' of ' + data.match_count : '') + '.' }));
+    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': 'orders-caption' });
+    var table = el('table', { class: 'adm-table', id: 'orders-table' });
+    var caption = el('caption', { id: 'orders-caption', text: 'Orders' });
+    table.appendChild(caption);
+    var head = el('tr', {}, sortButtons(params).concat([el('th', { scope: 'col', text: 'Product' })]));
+    table.appendChild(el('thead', {}, [head]));
+    var body = el('tbody');
+    if (!orders.length) {
+      body.appendChild(el('tr', {}, [el('td', { colspan: '6', text: 'No orders match.' })]));
+    }
+    orders.forEach(function (o) {
+      var tr = el('tr');
+      var link = el('a', { href: '#/orders/' + encodeURIComponent(o.id), text: o.id });
+      var th = el('th', { scope: 'row' }, [link, el('div', { class: 'adm-help', text: when(o.created_at) })]);
+      tr.appendChild(th);
+      tr.addEventListener('click', function (event) {
+        if (event.target.closest && event.target.closest('a')) return;
+        $('p-order').value = o.id;
+        location.hash = '#/orders/' + encodeURIComponent(o.id);
+      });
+      [
+        ['Customer', (o.customer_name || '') + (o.customer_name && o.customer_email ? ' · ' : '') + (o.customer_email || '')],
+        ['Activity', when(o.last_activity || o.updated_at)],
+        ['Total', money(o.total_cents != null ? o.total_cents : o.subtotal_cents)],
+        ['Status', statusText(o)],
+        ['Product', o.product || ''],
+      ].forEach(function (cell) {
+        tr.appendChild(el('td', { 'data-label': cell[0], text: cell[1] }));
+      });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    wrap.appendChild(table);
+    view.appendChild(wrap);
+    view.appendChild($('create-card'));
+    takeFocus();
+  }
+
+  function lineTable(items) {
+    var table = el('table', { class: 'adm-items' });
+    table.appendChild(el('thead', {}, [el('tr', {}, [
+      el('th', { scope: 'col', text: 'Item' }),
+      el('th', { scope: 'col', text: 'Qty' }),
+      el('th', { scope: 'col', text: 'Each' }),
+      el('th', { scope: 'col', text: 'Line' }),
+    ])]));
+    var body = el('tbody');
+    (items || []).forEach(function (item) {
+      var qty = Number(item.quantity) || 0;
+      var each = Number(item.unit_amount_cents) || 0;
+      var name = item.name || item.sku || 'Item';
+      var extra = item.description ? ' — ' + item.description : '';
+      body.appendChild(el('tr', {}, [
+        el('td', { text: name + extra }),
+        el('td', { text: String(qty || '') }),
+        el('td', { text: money(each) }),
+        el('td', { text: money(each * qty) }),
+      ]));
+    });
+    table.appendChild(body);
+    return table;
+  }
+
+  function addressText(shipping) {
+    if (!shipping || typeof shipping !== 'object') return '';
+    var customer = shipping.customer || {};
+    var ship = shipping.shipping || {};
+    var address = customer.address || ship.address;
+    if (!address) return '';
+    var lines = [];
+    if (address.line1) lines.push(address.line1);
+    if (address.line2) lines.push(address.line2);
+    var city = [address.city, address.state, address.postal_code].filter(Boolean).join(' ');
+    if (city) lines.push(city);
+    return lines.join(', ');
+  }
+
+  function addDef(dl, label, value) {
+    if (!value) return;
+    dl.appendChild(el('dt', { text: label }));
+    dl.appendChild(el('dd', { text: value }));
+  }
+
+  function fillSummary(data) {
+    var box = $('order-summary');
+    if (!box) return;
+    box.textContent = '';
+    var order = data.order || {};
+    var fields = data.request && data.request.fields ? data.request.fields : {};
+    var shipping = order.shipping || {};
+    var customer = shipping.customer || {};
+    box.appendChild(el('h1', { text: order.id || 'Order' }));
+    box.appendChild(el('p', { class: 'adm-pills' }, [el('span', { class: 'adm-pill', text: statusText({ status: order.status, delivered_at: (data.emails || []).some(function (mail) { return mail.kind === 'delivered'; }) ? 'yes' : '' }) })]));
+    var dl = el('dl', { class: 'adm-dl' });
+    addDef(dl, 'Name', order.customer_name);
+    addDef(dl, 'Email', order.customer_email);
+    addDef(dl, 'Phone', customer.phone || fields.phone || '');
+    addDef(dl, 'Needed by', fields.eventDate || fields.needed_by || '');
+    addDef(dl, 'Ship to', addressText(shipping));
+    addDef(dl, 'Placed', when(order.created_at));
+    addDef(dl, 'Paid', when(order.paid_at));
+    addDef(dl, 'Total', order.amount_total_cents != null ? money(order.amount_total_cents) : money(order.subtotal_cents));
+    if (order.amount_tax_cents) addDef(dl, 'Tax', money(order.amount_tax_cents));
+    box.appendChild(dl);
+    if (order.notes) box.appendChild(el('p', { text: order.notes }));
+    if (fields.notes) box.appendChild(el('p', { class: 'adm-help', text: 'Customer notes: ' + fields.notes }));
+    box.appendChild(el('h2', { text: 'Items' }));
+    box.appendChild(lineTable(order.items || []));
+    box.appendChild(el('h2', { text: 'Proofs' }));
+    var proofs = data.proofs || [];
+    if (!proofs.length) box.appendChild(el('p', { class: 'adm-help', text: 'No proof yet.' }));
+    proofs.forEach(function (proof) {
+      var block = el('article', { class: 'adm-msg' });
+      block.appendChild(el('p', {}, [el('strong', { text: 'Version ' + proof.version }), document.createTextNode(' · ' + when(proof.created_at))]));
+      if (proof.note) block.appendChild(el('p', { text: proof.note }));
+      (proof.files || []).forEach(function (file) {
+        var href = safeUrl(file.url);
+        if (!href) return;
+        var type = file.content_type || '';
+        if (type.indexOf('image/') === 0) {
+          block.appendChild(el('img', { class: 'adm-preview', alt: 'Proof version ' + proof.version, src: href }));
+        }
+        var link = el('a', { href: href, text: type.indexOf('pdf') >= 0 ? 'Open proof (PDF)' : 'Open proof file' });
+        link.target = '_blank';
+        link.rel = 'noopener';
+        block.appendChild(el('p', {}, [link]));
+      });
+      box.appendChild(block);
+    });
+    if ((data.shipments || []).length) {
+      box.appendChild(el('h2', { text: 'Shipments' }));
+      data.shipments.forEach(function (shipment) {
+        var line = shipment.carrier + ' ' + shipment.tracking_number;
+        var p = el('p', { text: line + (shipment.created_at ? ' · ' + when(shipment.created_at) : '') });
+        box.appendChild(p);
+        var href = safeUrl(shipment.tracking_url);
+        if (href) {
+          var a = el('a', { href: href, text: 'Tracking link' });
+          a.target = '_blank';
+          a.rel = 'noopener';
+          box.appendChild(el('p', {}, [a]));
+        }
+      });
+    }
+    if ((data.revisions || []).length) {
+      box.appendChild(el('h2', { text: 'Change requests' }));
+      data.revisions.forEach(function (rev) {
+        box.appendChild(el('p', { class: 'adm-msg', text: when(rev.created_at) + ' — ' + (rev.comment || '') }));
+      });
+    }
+    if (data.evidence_packet) {
+      var details = el('details', {}, [el('summary', { text: 'Payment evidence' }), el('pre', { class: 'adm-pre', text: data.evidence_packet })]);
+      box.appendChild(details);
+    }
+  }
+
+  function showDetail(id) {
+    document.title = id + ' | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('p', {}, [el('a', { href: '#/orders', text: 'All orders' })]));
+    view.appendChild(el('div', { id: 'order-summary' }, [el('h1', { text: id })]));
+    view.appendChild($('proof-card'));
+    view.appendChild($('track-card'));
+    view.appendChild($('thread-card'));
+    $('p-order').value = id;
+    $('t-order').value = id;
+    if ($('m-order')) $('m-order').value = id;
+    setStatus($('proof-result'), '', false);
+    setStatus($('track-result'), '', false);
+    setStatus($('m-result'), '', false);
+    setStatus($('deliver-result'), '', false);
+    setStatus($('view-status'), 'Loading ' + id + '…', false);
+    loadDetail(id).then(function () {
+      setStatus($('view-status'), '', false);
+      takeFocus();
+    }).catch(function (err) {
+      setStatus($('view-status'), err.message, true);
+      takeFocus();
+    });
+  }
+
+  function renderSignups(rows) {
+    document.title = 'Email signups | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Email signups' }));
+    var download = el('button', { type: 'button', class: 'btn btn-y btn-sm', text: 'Download CSV' });
+    download.addEventListener('click', function () {
+      setStatus($('view-status'), 'Preparing the file…', false);
+      fetch('/api/admin/email-signups?format=csv', { headers: authHeaders() }).then(function (res) {
+        if (!res.ok) throw new Error('Could not export signups.');
+        return res.blob();
+      }).then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var a = el('a', { href: url });
+        a.download = 'email-signups.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setStatus($('view-status'), 'Download started.', false);
+      }).catch(function (err) {
+        setStatus($('view-status'), err.message, true);
+      });
+    });
+    view.appendChild(el('p', {}, [download]));
+    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': 'signup-caption' });
+    var table = el('table', { class: 'adm-table' });
+    table.appendChild(el('caption', { id: 'signup-caption', text: 'Email signups' }));
+    table.appendChild(el('thead', {}, [el('tr', {}, ['Email', 'Signed up', 'Source', 'Welcome', 'Code'].map(function (label) {
+      return el('th', { scope: 'col', text: label });
+    }))]));
+    var body = el('tbody');
+    if (!rows.length) body.appendChild(el('tr', {}, [el('td', { colspan: '5', text: 'No signups yet.' })]));
+    rows.forEach(function (row) {
+      body.appendChild(el('tr', {}, [
+        el('th', { scope: 'row', text: row.email }),
+        el('td', { 'data-label': 'Signed up', text: when(row.created_at) }),
+        el('td', { 'data-label': 'Source', text: row.source || '' }),
+        el('td', { 'data-label': 'Welcome', text: row.welcome_status || '' }),
+        el('td', { 'data-label': 'Code', text: row.promo_code || '—' }),
+      ]));
+    });
+    table.appendChild(body);
+    wrap.appendChild(table);
+    view.appendChild(wrap);
+    takeFocus();
+  }
+
+  function shopEmailLabel(value) {
+    if (value === 'sent') return 'Emailed';
+    return 'Not emailed';
+  }
+
+  function renderQuotes(params, rows) {
+    document.title = 'Quote requests | Get Seen Signs';
+    clearView();
+    var view = $('view');
+    view.appendChild(el('h1', { text: 'Quote requests' }));
+    view.appendChild(el('p', { class: 'adm-help', text: 'These are the quote form submissions saved for the shop. A row marked not emailed was stored, and the shop email did not go out.' }));
+    var form = el('form', { class: 'adm-filters' });
+    var only = el('input', { type: 'checkbox', id: 'q-open' });
+    only.checked = params.get('needs_attention') === '1';
+    form.appendChild(el('label', { class: 'adm-check', for: 'q-open' }, [only, 'Only ones not emailed to the shop']));
+    form.appendChild(el('button', { class: 'btn btn-line btn-sm', type: 'submit', text: 'Apply' }));
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      go(only.checked ? '#/quotes?needs_attention=1' : '#/quotes');
+    });
+    view.appendChild(form);
+    var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': 'quote-caption' });
+    var table = el('table', { class: 'adm-table' });
+    table.appendChild(el('caption', { id: 'quote-caption', text: 'Quote requests' }));
+    table.appendChild(el('thead', {}, [el('tr', {}, ['Reference', 'When', 'Customer', 'Product', 'Details', 'Shop email'].map(function (label) {
+      return el('th', { scope: 'col', text: label });
+    }))]));
+    var body = el('tbody');
+    if (!rows.length) body.appendChild(el('tr', {}, [el('td', { colspan: '6', text: 'No quote requests.' })]));
+    rows.forEach(function (row) {
+      var product = row.product || '';
+      if (row.quantity) product += ' · qty ' + row.quantity;
+      if (row.size) product += ' · ' + row.size;
+      if (row.needed_by) product += ' · by ' + row.needed_by;
+      body.appendChild(el('tr', {}, [
+        el('th', { scope: 'row', text: row.ref }),
+        el('td', { 'data-label': 'When', text: when(row.created_at) }),
+        el('td', { 'data-label': 'Customer', text: (row.customer_name || '') + (row.customer_email ? ' · ' + row.customer_email : '') }),
+        el('td', { 'data-label': 'Product', text: product }),
+        el('td', { 'data-label': 'Details', text: row.details || '' }),
+        el('td', { 'data-label': 'Shop email', text: shopEmailLabel(row.shop_email) }),
+      ]));
+    });
+    table.appendChild(body);
+    wrap.appendChild(table);
+    view.appendChild(wrap);
+    takeFocus();
+  }
+
+  function render() {
+    if (!authMode) return;
+    var parsed = parseHash();
+    var pathChanged = parsed.path !== lastPath;
+    lastPath = parsed.path;
+    pendingFocus = pathChanged;
+    markNav(parsed.path);
+    var orderMatch = /^\/orders\/([^/]+)$/.exec(parsed.path);
+    if (parsed.path === '/' || parsed.path === '/overview') {
+      setStatus($('view-status'), 'Loading overview…', false);
+      api('GET', '/api/admin/overview').then(renderOverview).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else if (orderMatch) {
+      showDetail(decodeURIComponent(orderMatch[1]));
+    } else if (parsed.path === '/orders') {
+      setStatus($('view-status'), 'Loading orders…', false);
+      var query = parsed.params.toString();
+      api('GET', '/api/admin/orders' + (query ? '?' + query : '')).then(function (data) {
+        setStatus($('view-status'), '', false);
+        renderOrders(parsed.params, data);
+      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else if (parsed.path === '/signups') {
+      setStatus($('view-status'), 'Loading signups…', false);
+      api('GET', '/api/admin/email-signups').then(function (data) {
+        setStatus($('view-status'), '', false);
+        renderSignups(data.signups || []);
+      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else if (parsed.path === '/quotes') {
+      setStatus($('view-status'), 'Loading quote requests…', false);
+      var open = parsed.params.get('needs_attention') === '1' ? '?needs_attention=1' : '';
+      api('GET', '/api/admin/quote-requests' + open).then(function (data) {
+        setStatus($('view-status'), '', false);
+        renderQuotes(parsed.params, data.requests || []);
+      }).catch(function (err) { setStatus($('view-status'), err.message, true); });
+    } else {
+      go('#/overview');
+    }
+  }
+
+  // ----- proof, tracking, messages: same calls as the previous single page -----
 
   var previewUrl = '';
   function showPreview(file) {
@@ -75,7 +723,7 @@
   }
 
   function parseItems(text) {
-    return text.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).map(function (line) {
+    return text.split('\n').map(function (line) { return line.trim(); }).filter(Boolean).map(function (line) {
       if (line.indexOf('|') >= 0) {
         var p = line.split('|').map(function (s) { return s.trim(); });
         var cents = Math.round(parseFloat(String(p[2] || '').replace(/[$,]/g, '')) * 100);
@@ -89,58 +737,47 @@
     });
   }
 
-  function linkResult(el, label, url, extra) {
-    el.classList.remove('bad');
-    el.textContent = '';
+  function linkResult(node, label, url, extra) {
+    node.classList.remove('bad');
+    node.textContent = '';
     var a = document.createElement('a');
     a.href = url;
     a.textContent = url;
     a.target = '_blank';
     a.rel = 'noopener';
-    el.appendChild(document.createTextNode(label + ' '));
-    el.appendChild(a);
-    if (extra) el.appendChild(document.createTextNode('\n' + extra));
+    node.appendChild(document.createTextNode(label + ' '));
+    node.appendChild(a);
+    if (extra) node.appendChild(document.createTextNode('\n' + extra));
   }
 
   function emailLine(data) {
     return data.email && data.email.sent ? 'Email sent to the customer.' : 'The email did NOT send' + (data.email && data.email.error ? ' (' + data.email.error + ')' : '') + '. Send the link yourself.';
   }
 
-  function loadOrders() {
-    return api('GET', '/api/admin/orders').then(function (data) {
-      var body = $('orders');
-      body.textContent = '';
-      data.orders.forEach(function (o) {
-        var tr = document.createElement('tr');
-        tr.style.cursor = 'pointer';
-        tr.title = 'Use this order number';
-        tr.addEventListener('click', function () {
-          $('p-order').value = o.id;
-          $('t-order').value = o.id;
-          if ($('m-order')) $('m-order').value = o.id;
-          $('p-file').focus();
-          loadThread(o.id);
-        });
-        [o.id, o.status === 'awaiting_proof' ? 'needs proof' : o.status, o.customer_email, '$' + (o.subtotal_cents / 100).toFixed(2), o.created_at.slice(0, 16).replace('T', ' ')].forEach(function (v) {
-          var td = document.createElement('td');
-          td.textContent = v;
-          tr.appendChild(td);
-        });
-        body.appendChild(tr);
-      });
-    });
-  }
-
-  $('token-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  $('token-form').addEventListener('submit', function (event) {
+    event.preventDefault();
     token = $('token').value.trim();
     sessionStorage.setItem(KEY, token);
     $('token').value = '';
-    loadOrders().then(function () { setStatus($('token-status'), 'Token accepted.'); }).catch(function (err) { setStatus($('token-status'), err.message, true); });
+    authMode = 'token';
+    api('GET', '/api/admin/session').then(function (data) {
+      authMode = data.auth === 'access' ? 'access' : 'token';
+      showApp(data);
+      if (!location.hash || location.hash === '#') {
+        location.hash = '#/overview';
+        return;
+      }
+      render();
+    }).catch(function (err) {
+      authMode = '';
+      token = '';
+      sessionStorage.removeItem(KEY);
+      setStatus($('token-status'), err.message, true);
+    });
   });
 
-  $('create-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  $('create-form').addEventListener('submit', function (event) {
+    event.preventDefault();
     var out = $('create-result');
     setStatus(out, 'Creating...');
     var urls = $('c-proof').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
@@ -148,9 +785,11 @@
     try {
       payload = { customer_email: $('c-email').value.trim(), customer_name: $('c-name').value.trim(), line_items: parseItems($('c-items').value), proof_image_urls: urls, proof_note: $('c-note').value.trim() };
     } catch (err) { setStatus(out, err.message, true); return; }
-    api('POST', '/api/admin/orders', payload)
-      .then(function (data) { linkResult(out, 'Order ' + data.order_id + ' created. Proof link:', data.proof_url, emailLine(data)); loadOrders(); })
-      .catch(function (err) { setStatus(out, err.message, true); });
+    api('POST', '/api/admin/orders', payload).then(function (data) {
+      linkResult(out, 'Order ' + data.order_id + ' created. Proof link:', data.proof_url, emailLine(data));
+      $('p-order').value = data.order_id;
+      if (location.hash.indexOf('#/orders') === 0 && location.hash.indexOf('#/orders/') !== 0) render();
+    }).catch(function (err) { setStatus(out, err.message, true); });
   });
 
   $('p-file').addEventListener('change', function () {
@@ -166,31 +805,29 @@
       drop.classList.remove('over');
       $('p-drop-state').textContent = '';
     }
-    drop.addEventListener('dragenter', function (e) {
-      e.preventDefault();
+    drop.addEventListener('dragenter', function (event) {
+      event.preventDefault();
       depth += 1;
       drop.classList.add('over');
       $('p-drop-state').textContent = 'Release to attach this file.';
     });
-    drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+    drop.addEventListener('dragover', function (event) { event.preventDefault(); });
     drop.addEventListener('dragleave', function () {
       depth -= 1;
       if (depth <= 0) clearDrop();
     });
-    drop.addEventListener('drop', function (e) {
-      e.preventDefault();
+    drop.addEventListener('drop', function (event) {
+      event.preventDefault();
       clearDrop();
-      var file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      var file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
       if (file) setProofFile(file);
     });
   })();
 
-  $('p-url').addEventListener('input', function () {
-    clearProofProblem();
-  });
+  $('p-url').addEventListener('input', clearProofProblem);
 
-  $('proof-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  $('proof-form').addEventListener('submit', function (event) {
+    event.preventDefault();
     var out = $('proof-result');
     var fileInput = $('p-file');
     var urlInput = $('p-url');
@@ -226,6 +863,7 @@
       }
       setStatus(out, 'Saving...');
       var payload = { proof_image_url: url };
+      if ($('p-note') && $('p-note').value) payload.proof_note = $('p-note').value.trim();
       if (videoFile) payload.proof_video_id = videoFile.id;
       return api('POST', path, payload);
     }
@@ -235,7 +873,7 @@
       if (!video.size) return Promise.reject(new Error('That video is empty.'));
       setStatus(out, 'Uploading video...');
       return window.gssUploadFile(video, '/api/admin/orders/' + encodeURIComponent(orderId) + '/uploads', {
-        headers: { Authorization: 'Bearer ' + token },
+        headers: authHeaders(),
         role: 'proof_video',
         onProgress: function (done, total) { setStatus(out, 'Uploading video, part ' + Math.min(total, done + 1) + ' of ' + total + '...'); },
       }).then(sendProof);
@@ -246,7 +884,7 @@
       linkResult(out, 'Proof version ' + data.proof_version + ' added. Link:', data.proof_url, emailLine(data));
       fileInput.value = '';
       showPreview(null);
-      loadOrders();
+      return loadDetail(orderId);
     }).catch(function (err) {
       setStatus(out, err.message, true);
     }).then(function () {
@@ -254,20 +892,32 @@
     });
   });
 
-  $('track-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  $('track-form').addEventListener('submit', function (event) {
+    event.preventDefault();
     var out = $('track-result');
     setStatus(out, 'Saving...');
+    var orderId = $('t-order').value.trim();
     var payload = { carrier: $('t-carrier').value.trim(), tracking_number: $('t-number').value.trim() };
     if ($('t-url').value.trim()) payload.tracking_url = $('t-url').value.trim();
-    api('POST', '/api/admin/orders/' + encodeURIComponent($('t-order').value.trim()) + '/tracking', payload)
-      .then(function (data) { linkResult(out, 'Marked shipped. Customer status page:', data.order_url, emailLine(data)); loadOrders(); })
-      .catch(function (err) { setStatus(out, err.message, true); });
+    api('POST', '/api/admin/orders/' + encodeURIComponent(orderId) + '/tracking', payload).then(function (data) {
+      linkResult(out, 'Marked shipped. Customer status page:', data.order_url, emailLine(data));
+      return loadDetail(orderId);
+    }).catch(function (err) { setStatus(out, err.message, true); });
   });
 
-  $('refresh').addEventListener('click', function () {
-    loadOrders().catch(function (err) { setStatus($('token-status'), err.message, true); });
-  });
+  function postOrderAction(path, body, pending) {
+    var orderId = $('t-order').value.trim();
+    setStatus($('deliver-result'), pending, false);
+    api('POST', '/api/admin/orders/' + encodeURIComponent(orderId) + path, body || {}).then(function (data) {
+      var line = data.delivered_at ? 'Delivered at ' + when(data.delivered_at) + '.' : (data.email && data.email.sent ? 'Review request sent.' : 'Saved.');
+      if (data.email && data.email.sent === false) line = 'The email did NOT send' + (data.email.error ? ' (' + data.email.error + ')' : '') + '.';
+      setStatus($('deliver-result'), line, false);
+      return loadDetail(orderId);
+    }).catch(function (err) { setStatus($('deliver-result'), err.message, true); });
+  }
+
+  $('mark-delivered').addEventListener('click', function () { postOrderAction('/delivered', {}, 'Saving...'); });
+  $('send-review').addEventListener('click', function () { postOrderAction('/review-request', {}, 'Sending...'); });
 
   function fileRole(file, walkaround) {
     var video = /\.(mp4|mov|webm)$/i.test(file.name || '') || /^video\//.test(file.type || '');
@@ -281,58 +931,38 @@
     if (!thread || !files) return;
     thread.textContent = '';
     files.textContent = '';
-    var heading = document.createElement('h3');
-    heading.textContent = 'Thread';
-    thread.appendChild(heading);
+    thread.appendChild(el('h3', { text: 'Thread' }));
     (data.messages || []).forEach(function (m) {
-      var box = document.createElement('div');
-      box.className = 'adm-msg';
+      var box = el('div', { class: 'adm-msg' });
       var who = document.createElement('p');
       var whoName = document.createElement('strong');
       whoName.textContent = m.author === 'admin' ? 'Get Seen Signs' : 'Customer';
       who.appendChild(whoName);
-      who.appendChild(document.createTextNode(' ' + (m.created_at || '').replace('T', ' ').slice(0, 16)));
+      who.appendChild(document.createTextNode(' ' + when(m.created_at)));
       box.appendChild(who);
-      if (m.body) {
-        var said = document.createElement('p');
-        said.textContent = m.body;
-        box.appendChild(said);
-      }
+      if (m.body) box.appendChild(el('p', { text: m.body }));
+      (m.attachments || []).forEach(function (file) {
+        if (!file || !file.filename) return;
+        box.appendChild(el('p', { class: 'adm-help', text: file.filename }));
+      });
       thread.appendChild(box);
     });
-    if (!(data.messages || []).length) {
-      var empty = document.createElement('p');
-      empty.className = 'adm-help';
-      empty.textContent = 'No messages yet.';
-      thread.appendChild(empty);
-    }
-    var fileHeading = document.createElement('h3');
-    fileHeading.textContent = 'Files';
-    files.appendChild(fileHeading);
+    if (!(data.messages || []).length) thread.appendChild(el('p', { class: 'adm-help', text: 'No messages yet.' }));
+    files.appendChild(el('h3', { text: 'Files' }));
     (data.files || []).forEach(function (file) {
-      var row = document.createElement('div');
-      row.className = 'adm-msg';
-      var title = document.createElement('p');
-      title.textContent = file.filename + ' (' + Math.max(1, Math.round(file.bytes / 1024)) + ' KB, ' + file.role + ')';
-      row.appendChild(title);
-      if (file.dpi_text) {
-        var note = document.createElement('p');
-        note.className = 'adm-help';
-        note.textContent = file.dpi_text;
-        row.appendChild(note);
-      }
-      var link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'btn btn-line btn-sm';
-      link.textContent = (file.ext === 'mp4' || file.ext === 'webm') ? 'Play' : 'Download';
+      var row = el('div', { class: 'adm-msg' });
+      row.appendChild(el('p', { text: file.filename + ' (' + Math.max(1, Math.round(file.bytes / 1024)) + ' KB, ' + file.role + ')' }));
+      if (file.dpi_text) row.appendChild(el('p', { class: 'adm-help', text: file.dpi_text }));
+      var link = el('button', { type: 'button', class: 'btn btn-line btn-sm', text: (file.ext === 'mp4' || file.ext === 'webm') ? 'Play' : 'Download' });
       link.addEventListener('click', function () { openFile(file, row); });
       row.appendChild(link);
       files.appendChild(row);
     });
+    if (!(data.files || []).length) files.appendChild(el('p', { class: 'adm-help', text: 'No files yet.' }));
   }
 
   function openFile(file, row) {
-    fetch('/order-files/' + encodeURIComponent(file.id), { headers: { Authorization: 'Bearer ' + token } }).then(function (res) {
+    fetch('/order-files/' + encodeURIComponent(file.id), { headers: authHeaders() }).then(function (res) {
       if (!res.ok) throw new Error('Could not open that file.');
       return res.blob();
     }).then(function (blob) {
@@ -342,8 +972,6 @@
         video.controls = true;
         video.playsInline = true;
         video.setAttribute('playsinline', '');
-        video.width = 640;
-        video.height = 360;
         video.src = url;
         row.appendChild(video);
         return;
@@ -357,13 +985,17 @@
     }).catch(function (err) { setStatus($('m-result'), err.message, true); });
   }
 
-  function loadThread(id) {
+  function loadDetail(id) {
     if (!id) return Promise.resolve();
-    return api('GET', '/api/admin/orders/' + encodeURIComponent(id)).then(renderThread);
+    return api('GET', '/api/admin/orders/' + encodeURIComponent(id)).then(function (data) {
+      fillSummary(data);
+      renderThread(data);
+      return data;
+    });
   }
 
-  if ($('msg-form')) $('msg-form').addEventListener('submit', function (e) {
-    e.preventDefault();
+  if ($('msg-form')) $('msg-form').addEventListener('submit', function (event) {
+    event.preventDefault();
     var out = $('m-result');
     var orderId = $('m-order').value.trim();
     var chosen = $('m-file').files ? Array.prototype.slice.call($('m-file').files) : [];
@@ -380,7 +1012,7 @@
       if (index >= chosen.length) return Promise.resolve();
       var file = chosen[index];
       return window.gssUploadFile(file, '/api/admin/orders/' + encodeURIComponent(orderId) + '/uploads', {
-        headers: { Authorization: 'Bearer ' + token },
+        headers: authHeaders(),
         role: fileRole(file, walkaround && /\.(mp4|webm)$/i.test(file.name || '')),
         onProgress: function (done, total) {
           var bar = $('message-progress');
@@ -398,12 +1030,36 @@
       $('m-body').value = '';
       $('m-file').value = '';
       $('m-proof-video').checked = false;
-      return loadThread(orderId);
+      return loadDetail(orderId);
     }).catch(function (err) {
       $('message-progress-wrap').hidden = true;
       setStatus(out, err.message, true);
     }).then(function () { btn.disabled = false; });
   });
 
-  if (token) loadOrders().then(function () { setStatus($('token-status'), 'Using the token from this tab.'); }).catch(function (err) { setStatus($('token-status'), err.message, true); });
+  function boot() {
+    token = sessionStorage.getItem(KEY) || '';
+    if (token) authMode = 'token';
+    var headers = token ? { Authorization: 'Bearer ' + token } : {};
+    fetch('/api/admin/session', { headers: headers }).then(readJson).then(function (out) {
+      if (out.res.ok && out.data.ok) {
+        authMode = out.data.auth === 'access' ? 'access' : 'token';
+        showApp(out.data);
+        if (!location.hash) {
+          location.hash = '#/overview';
+          return;
+        }
+        render();
+        return;
+      }
+      authMode = '';
+      token = '';
+      showGate(out.res.status === 503 ? 'Admin is not configured.' : '');
+    }).catch(function () {
+      showGate('Could not reach the admin API.');
+    });
+  }
+
+  window.addEventListener('hashchange', render);
+  boot();
 })();
