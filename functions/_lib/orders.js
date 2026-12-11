@@ -170,10 +170,12 @@ export async function getOrderById(db, id) {
 }
 
 export async function loadBundle(db, order) {
-  const proofRows = await all(db, 'SELECT * FROM proofs WHERE order_id = ? ORDER BY version', [order.id]);
+  const [proofRows, approval, shipments] = await Promise.all([
+    all(db, 'SELECT * FROM proofs WHERE order_id = ? ORDER BY version', [order.id]),
+    one(db, 'SELECT * FROM approvals WHERE order_id = ?', [order.id]),
+    all(db, 'SELECT * FROM shipments WHERE order_id = ? ORDER BY id', [order.id]),
+  ]);
   const proofs = proofRows.map((p) => Object.assign({}, p, { files: parse(p.files_json, []) }));
-  const approval = await one(db, 'SELECT * FROM approvals WHERE order_id = ?', [order.id]);
-  const shipments = await all(db, 'SELECT * FROM shipments WHERE order_id = ? ORDER BY id', [order.id]);
   return {
     order,
     items: parse(order.line_items_json, []),
