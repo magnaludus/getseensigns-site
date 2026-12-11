@@ -637,7 +637,7 @@
 
   // ----- shared bits for lists -----
 
-  var FOLLOW_LABEL = { new: 'New, not answered', quoted: 'Quoted', won: 'Won', lost: 'Lost' };
+  var FOLLOW_LABEL = { new: 'New', quoted: 'Quoted', won: 'Won', lost: 'Lost' };
 
   function table(caption, headers, rows, emptyText, captionId) {
     var wrap = el('div', { class: 'adm-scroll', tabindex: '0', role: 'region', 'aria-labelledby': captionId });
