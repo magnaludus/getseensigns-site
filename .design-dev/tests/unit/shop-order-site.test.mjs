@@ -144,7 +144,11 @@ test('every SKU has a saved Stripe price, including the six Oct 30 additions', (
   const unsaved = Object.entries(CATALOG).filter(([, e]) => e.priceId === '').map(([sku]) => sku).sort();
   assert.deepEqual(unsaved, [...PLACEHOLDER_PRICE_IDS].sort());
   // Nov 19, 2026: the four Nov 18 prices are saved in Stripe (fitted 6 ft at its new $119, and three new items).
-  assert.deepEqual(unsaved, []);
+  // magnet-18x24 is the exception: its saved Price is still $74, so checkout bills the $89 catalog amount as price_data.
+  assert.deepEqual(unsaved, ['magnet-18x24']);
+  assert.equal(CATALOG['magnet-18x24'].amount, 8900);
+  assert.equal(CATALOG['magnet-12x18'].amount, 7400);
+  assert.equal(CATALOG['magnet-12x18'].priceId, 'price_1UV27w67epULNprTXi9jKaiP');
   const nov18 = ['fitted-6ft', 'runner-30x72', 'tent-wall-full', 'tent-wall-half'];
   assert.deepEqual(nov18.map((s) => CATALOG[s].amount), [11900, 4900, 12900, 11900]);
   assert.deepEqual(nov18.map((s) => CATALOG[s].priceId), ['price_1Udahl67epULNprTKdtP9MHU', 'price_1Udaj067epULNprTGPgV6hIo', 'price_1Udaj367epULNprTSAMTQSVQ', 'price_1Udaj567epULNprTovrrceqa']);
