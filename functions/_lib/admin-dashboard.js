@@ -5,6 +5,7 @@
 // and the 1st 00:00 for the month, through `now`.
 
 import { all, one } from './db.js';
+import { metaColumns, metaNotArchived } from './admin-work.js';
 
 export const DASHBOARD_ZONE = 'America/Chicago';
 
@@ -277,9 +278,37 @@ export async function dashboardOverview(db, now) {
     "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM shipments s WHERE s.order_id = o.id) AND " + notArchived('o') + " ORDER BY o.created_at LIMIT 25",
     []
   );
+  const today = zonedParts(instant, DASHBOARD_ZONE);
+  const todayIso = today.year + '-' + String(today.month).padStart(2, '0') + '-' + String(today.day).padStart(2, '0');
+  const lateRows = await all(
+    db,
+    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json, s.supplier, s.ship_by FROM orders o JOIN order_supplier s ON s.order_id = o.id WHERE o.status IN ('approved', 'paid') AND s.ship_by != '' AND s.ship_by < ? AND NOT EXISTS (SELECT 1 FROM shipments x WHERE x.order_id = o.id) AND " + notArchived('o') + ' ORDER BY s.ship_by LIMIT 25',
+    [todayIso]
+  );
+  const unsourcedRows = await all(
+    db,
+    "SELECT o.id, o.customer_name, o.customer_email, o.status, o.created_at, o.line_items_json FROM orders o WHERE o.status = 'paid' AND NOT EXISTS (SELECT 1 FROM order_supplier s WHERE s.order_id = o.id AND s.supplier != '') AND " + notArchived('o') + ' ORDER BY o.created_at LIMIT 25',
+    []
+  );
   const signups = await all(db, 'SELECT email, created_at, source, welcome_status, promo_code FROM email_signups ORDER BY created_at DESC LIMIT 8', []);
-  const quoteTotal = await one(db, 'SELECT COUNT(*) AS n FROM quote_requests', []);
-  const quoteOpen = await one(db, "SELECT COUNT(*) AS n FROM quote_requests WHERE shop_email != 'sent'", []);
+  const quoteLive = metaNotArchived('quote', 'quote_requests.ref');
+  const quoteTotal = await one(db, 'SELECT COUNT(*) AS n FROM quote_requests WHERE ' + quoteLive, []);
+  const quoteOpen = await one(db, "SELECT COUNT(*) AS n FROM quote_requests WHERE shop_email != 'sent' AND " + quoteLive, []);
+  // Quotes still marked new (nobody answered) more than a day after they came in, and reorders still new.
+  const dayAgo = new Date(instant.getTime() - 24 * 3600 * 1000).toISOString();
+  const waitingQuotes = await all(
+    db,
+    'SELECT * FROM (SELECT ref, created_at, customer_name, customer_email, product, ' + metaColumns('quote', 'quote_requests.ref') + ' FROM quote_requests WHERE ' + quoteLive + ") WHERE follow_status = 'new' AND created_at <= ? ORDER BY created_at LIMIT 25",
+    [dayAgo]
+  );
+  const waitingReorders = await all(
+    db,
+    'SELECT * FROM (SELECT ref, created_at, customer_name, customer_email, org_name, ' + metaColumns('reorder', 'reorder_requests.ref') + ' FROM reorder_requests WHERE ' + metaNotArchived('reorder', 'reorder_requests.ref') + ") WHERE follow_status = 'new' ORDER BY created_at LIMIT 25",
+    []
+  );
+  const quoteStatus = await all(db, 'SELECT follow_status, COUNT(*) AS n FROM (SELECT ' + metaColumns('quote', 'quote_requests.ref') + ' FROM quote_requests WHERE ' + quoteLive + ') GROUP BY follow_status', []);
+  const byStatus = { new: 0, quoted: 0, won: 0, lost: 0 };
+  for (const row of quoteStatus) if (row.follow_status in byStatus) byStatus[row.follow_status] = Number(row.n) || 0;
   const archivedRow = await one(db, 'SELECT COUNT(*) AS n FROM order_archive', []);
   const earliest = '1970-01-01T00:00:00.000Z';
 
@@ -300,9 +329,13 @@ export async function dashboardOverview(db, now) {
       messages_awaiting_reply: replyRows.map((row) => Object.assign(actionRow(row), { created_at: row.created_at, snippet: snippet(row.body) })),
       approved_not_paid: approvedRows.map(actionRow),
       paid_no_tracking: untrackedRows.map(actionRow),
+      supplier_late: lateRows.map((row) => Object.assign(actionRow(row), { snippet: (row.supplier || 'Supplier') + ' was due to ship ' + row.ship_by })),
+      paid_no_supplier: unsourcedRows.map(actionRow),
     },
     recent_signups: signups,
     archived_orders: Number(archivedRow && archivedRow.n) || 0,
-    quote_requests: { total: Number(quoteTotal && quoteTotal.n) || 0, needs_attention: Number(quoteOpen && quoteOpen.n) || 0 },
+    quote_requests: { total: Number(quoteTotal && quoteTotal.n) || 0, needs_attention: Number(quoteOpen && quoteOpen.n) || 0, by_status: byStatus },
+    quotes_waiting: waitingQuotes.map((q) => ({ ref: q.ref, created_at: q.created_at, customer_name: q.customer_name, customer_email: q.customer_email, product: q.product })),
+    reorders_new: waitingReorders.map((r) => ({ ref: r.ref, created_at: r.created_at, customer_name: r.customer_name || r.org_name, customer_email: r.customer_email, product: r.org_name })),
   };
 }

@@ -7,6 +7,7 @@
 import { guarded } from '../../_lib/admin.js';
 import { getDb, all } from '../../_lib/db.js';
 import { json } from '../../_lib/util.js';
+import { metaArchived, metaNotArchived } from '../../_lib/admin-work.js';
 
 const CSV_COLUMNS = ['email', 'created_at', 'updated_at', 'status', 'source', 'brevo_status', 'welcome_status', 'promo_code', 'error'];
 
@@ -27,7 +28,10 @@ export async function listHandler(request, env) {
   const db = await getDb(env);
   const url = new URL(request.url);
   const noCode = url.searchParams.get('no_code') === '1';
-  const where = noCode ? " WHERE promo_code = '' AND status = 'subscribed'" : '';
+  // Archived signups (spam, tests) are left out of the list and the CSV unless ?archived=1, which lists only them.
+  const conds = [url.searchParams.get('archived') === '1' ? metaArchived('signup', 'email_signups.email') : metaNotArchived('signup', 'email_signups.email')];
+  if (noCode) conds.push("promo_code = '' AND status = 'subscribed'");
+  const where = ' WHERE ' + conds.join(' AND ');
   const rows = await all(
     db,
     'SELECT email, created_at, updated_at, status, source, brevo_status, welcome_status, promo_code, error FROM email_signups' + where + ' ORDER BY created_at DESC LIMIT 500',

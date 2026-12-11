@@ -76,7 +76,7 @@ test('overview counts status, paid revenue, and what needs action', async () => 
   assert.deepEqual(body.needs_action.approved_not_paid.map((row) => row.id), ['GS-APPR0001']);
   assert.deepEqual(body.needs_action.paid_no_tracking.map((row) => row.id).sort(), ['GS-AFTER001', 'GS-PAYD0001']);
   assert.equal(body.recent_signups[0].email, 'fan@example.com');
-  assert.deepEqual(body.quote_requests, { total: 1, needs_attention: 1 });
+  assert.deepEqual(body.quote_requests, { total: 1, needs_attention: 1, by_status: { new: 1, quoted: 0, won: 0, lost: 0 } });
   assert.equal(body.needs_action.new_without_proof[0].product, '2 × 3x6 vinyl banner');
   const denied = await overviewRoute.onRequestGet({ request: adminReq('GET', '/api/admin/overview', undefined, null), env, now: NOW });
   assert.equal(denied.status, 401);

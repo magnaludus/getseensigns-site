@@ -125,8 +125,9 @@ test('a quote request opens on its own page with every field, and an unknown one
 
 test('the admin page links quote rows to their own page and offers archive, restore and a typed-confirm delete', () => {
   const js = readFileSync(new URL('admin/admin.js', root), 'utf8');
-  assert.match(js, /'#\/quotes\/' \+ encodeURIComponent\(row\.ref\)/);
-  assert.match(js, /\/api\/admin\/quote-requests\/'/);
+  assert.match(js, /'#' \+ spec\.path \+ '\/' \+ encodeURIComponent\(row\.ref\)/);
+  assert.match(js, /quote: \{ path: '\/quotes'/);
+  assert.match(js, /'\/api\/admin\/records\/' \+ kind \+ '\/'/);
   assert.match(js, /Archive \(hide test order\)/);
   assert.match(js, /Restore to orders/);
   assert.match(js, /window\.prompt\('Delete '/);

@@ -76,6 +76,21 @@ export const ARCHIVE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS order_archive (order_id TEXT PRIMARY KEY, archived_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')`,
 ];
 
+// Shop workflow records, all created on first use (no ALTER TABLE). Same statements in migrations/0009_admin_work.sql.
+//   record_meta     status, quoted price and archive flag for quote requests, reorder requests and email signups
+//                   (kind = 'quote', 'reorder' or 'signup'; ref = the QR-/RO- reference or the signup email)
+//   admin_notes     private notes on any record (kind 'order', 'quote', 'reorder'); never shown to customers
+//   admin_log       who did what in /admin/ (archive, delete, status, notes, supplier details, emails sent from there)
+//   order_supplier  which supplier makes an order, what it cost us, their order number and the date it should ship
+export const WORK_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS record_meta (kind TEXT NOT NULL, ref TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', quoted_cents INTEGER, archived_at TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (kind, ref))`,
+  `CREATE TABLE IF NOT EXISTS admin_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS admin_notes_ref ON admin_notes (kind, ref, created_at)`,
+  `CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '')`,
+  `CREATE INDEX IF NOT EXISTS admin_log_at ON admin_log (at)`,
+  `CREATE TABLE IF NOT EXISTS order_supplier (order_id TEXT PRIMARY KEY, supplier TEXT NOT NULL DEFAULT '', supplier_order TEXT NOT NULL DEFAULT '', cost_cents INTEGER, ship_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)`,
+];
+
 let ready = new WeakSet();
 
 export function resetSchemaCache() {
@@ -86,7 +101,7 @@ export async function getDb(env) {
   const db = env && env.DB;
   if (!db) throw new Error('D1 binding DB is missing');
   if (!ready.has(db)) {
-    for (const sql of SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA, ARCHIVE_SCHEMA)) {
+    for (const sql of SCHEMA.concat(DESIGN_SCHEMA, QUOTE_SCHEMA, SIGNUP_SCHEMA, REORDER_SCHEMA, APPROVAL_SCHEMA, MESSAGE_SCHEMA, ARCHIVE_SCHEMA, WORK_SCHEMA)) {
       try {
         await db.prepare(sql).run();
       } catch (err) {
