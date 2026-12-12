@@ -474,15 +474,23 @@ for p in P:
     ql=p.get('quote_line')
     quote_line_html=''
     if ql:
-        _qs=urllib.parse.urlencode({'product':p['short'],'quantity':ql['minimum'],'details':ql['prefill']},quote_via=urllib.parse.quote_plus)
-        _rows=''.join(f'<div><dt>{e(n)}</dt><dd>{e(v) if isinstance(v,str) else money(v)+" each"}</dd></div>' for n,v in ql['tiers'])
+        def _frame(n,blurb,price,prefill):
+            if price:
+                tag=f'<span class="price">{money(price)}</span>'
+                btn=f'<a class="btn btn-y" href="#order">Order {e(n)} <span aria-hidden="true">↓</span></a>'
+            else:
+                _qs=urllib.parse.urlencode({'product':p['short'],'quantity':ql['minimum'],'details':prefill},quote_via=urllib.parse.quote_plus)
+                tag='<span class="price">Quote</span>'
+                btn=f'<a class="btn btn-ink" href="/quote?{e(_qs)}#quote">Get a {e(n)} quote <span aria-hidden="true">→</span></a>'
+            return f'<div class="frame"><h3>{e(n)}</h3>{tag}<p>{e(blurb)}</p>{btn}</div>'
+        _cards=''.join(_frame(*f) for f in ql['frames'])
         quote_line_html=f'''<section class="sec paper" id="stronger-frame">
-  <div class="wrap prose">
+  <style>#stronger-frame .frames-intro{{max-width:46rem;margin:0 0 20px}}#stronger-frame .frames{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}}#stronger-frame .frame{{display:flex;flex-direction:column;gap:8px;background:#fff;border:1px solid #D9D3C4;border-radius:10px;padding:20px}}#stronger-frame .frame h3{{margin:0;font-size:22px}}#stronger-frame .frame .price{{font-weight:700;font-size:20px}}#stronger-frame .frame p{{margin:0;flex:1}}#stronger-frame .frame .btn{{align-self:flex-start;margin-top:8px}}#stronger-frame .frames-note{{max-width:46rem;margin:18px 0 0;font-size:15px}}@media (max-width:760px){{#stronger-frame .frames{{grid-template-columns:1fr}}}}</style>
+  <div class="wrap">
     <h2>{e(ql["heading"])}</h2>
-    <p>{e(ql["intro"])}</p>
-    <dl class="spec">{_rows}<div><dt>Minimum</dt><dd>{ql["minimum"]} tent{"" if ql["minimum"]==1 else "s"}</dd></div></dl>
-    <p style="margin-top:18px">{e(ql["note"])}</p>
-    <div class="cta-row"><a class="btn btn-ink" href="/quote?{e(_qs)}#quote">{e(ql["cta"])} <span aria-hidden="true">→</span></a></div>
+    <p class="frames-intro">{e(ql["intro"])}</p>
+    <div class="frames">{_cards}</div>
+    <p class="frames-note">{e(ql["note"])}</p>
   </div>
 </section>
 '''
