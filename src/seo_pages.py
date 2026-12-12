@@ -256,7 +256,7 @@ dict(
 <p>A 10×10 ft tent is a common size for markets, fairs, tailgates and sideline setups, and many event organizers assign vendor spaces to fit it. It covers a 6 ft or 8 ft folding table with room to stand. Always check your event's booth size and tent rules before ordering.</p>
 <h2>What to look at</h2>
 <h3>The frame</h3>
-<p>The frame is what you'll set up and take down every event. Our <a href="/custom-canopy-tents/">custom canopy tents</a> use a heavy-duty aluminum hex frame and ship with a wheeled carry bag. Aluminum keeps the weight down, and a wheeled bag makes loading easier.</p>
+<p>The frame is what you'll set up and take down every event. Our <a href="/custom-canopy-tents/">custom canopy tents</a> use an aluminum hex frame and ship with a wheeled carry bag. Aluminum keeps the weight down, and a wheeled bag makes loading easier.</p>
 <h3>The fabric</h3>
 <p>Our tent top and valance are 600D polyester with a fire-retardant finish (CPAI-84). Some events and venues ask for fire-retardant canopies, so check your organizer's rules.</p>
 <h3>What gets printed</h3>

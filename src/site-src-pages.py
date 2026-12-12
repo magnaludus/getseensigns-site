@@ -879,7 +879,7 @@ SHORT={
  '07-real-estate-sign':('real-estate-signs','Coroplast or aluminum. Riders and post frames.'),
  '08-step-and-repeat':('step-and-repeat-backdrops','8×8 or 10×8 with stand and case.'),
  '09-table-throw':('table-throws','Throws, fitted or stretch covers for 6 or 8 ft tables.'),
- '10-canopy-tent':('custom-canopy-tents','Printed top and valance on a heavy-duty frame.'),
+ '10-canopy-tent':('custom-canopy-tents','Printed top and valance on an aluminum hex frame.'),
  '15-trade-show-booth-kit':('trade-show-booth-kit','6 ft table throw, 33×81 banner and 10.5 ft flag. One price.'),
  '16-hard-hat-decals':('hard-hat-decals','Die-cut logo decals in 2 or 3 in. Packs of 100 to 500.'),
  '17-aluminum-safety-signs':('aluminum-safety-signs','Rust-proof aluminum, your logo and wording. 5 or 10 signs.'),
