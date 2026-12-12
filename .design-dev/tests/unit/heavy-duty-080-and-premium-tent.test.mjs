@@ -39,9 +39,12 @@ test('the stronger tent frame is quote only: no price, no SKU, no checkout, no o
   assert.doesNotMatch(html, /premium-tents|\$1,099|\$1,849|Elite/, 'the old 6+ premium line is gone');
   const section = /<section class="sec paper" id="stronger-frame">([\s\S]*?)<\/section>/.exec(html);
   assert.ok(section, 'stronger frame section exists');
-  assert.match(section[1], /Standard<\/dt><dd>\$599, order below/);
-  assert.match(section[1], /Commercial grade<\/dt><dd>Quote/);
-  assert.match(section[1], /Minimum<\/dt><dd>1 tent</);
+  assert.match(section[1], /<h2>Choose your frame<\/h2>/);
+  assert.match(section[1], /<h3>Standard<\/h3><span class="price">\$599<\/span>/);
+  assert.match(section[1], /<h3>Heavy-duty<\/h3><span class="price">Quote<\/span>/);
+  assert.match(section[1], /<h3>Commercial<\/h3><span class="price">Quote<\/span>/);
+  assert.match(section[1], /href="#order">Order Standard/);
+  assert.match(section[1], /starting at one tent/);
   assert.doesNotMatch(section[1], /stripe|checkout|price_|mailto/i);
   assert.doesNotMatch(html, /mailto/i);
   const offers = jsonLd(html).find((n) => n['@type'] === 'Product').offers;
@@ -50,12 +53,14 @@ test('the stronger tent frame is quote only: no price, no SKU, no checkout, no o
 
 test('the stronger frame quote button opens the site quote form (posts to /api/quote-request) with product, quantity and notes prefilled', () => {
   const html = read('custom-canopy-tents/index.html');
-  const href = /<a class="btn btn-ink" href="(\/quote\?[^"#]*)#quote">Request a stronger frame quote/.exec(html);
-  assert.ok(href, 'CTA found');
-  const q = new URL(href[1].replace(/&amp;/g, '&'), 'https://getseensignsco.com').searchParams;
-  assert.equal(q.get('product'), '10×10 Canopy Tent');
-  assert.equal(q.get('quantity'), '1');
-  assert.match(q.get('details'), /stronger, commercial-grade frame/);
+  for (const [tier, re] of [['Heavy-duty', /heavy-duty frame/], ['Commercial', /commercial frame/]]) {
+    const href = new RegExp(`<a class="btn btn-ink" href="(\\/quote\\?[^"#]*)#quote">Get a ${tier} quote`).exec(html);
+    assert.ok(href, `${tier} CTA found`);
+    const q = new URL(href[1].replace(/&amp;/g, '&'), 'https://getseensignsco.com').searchParams;
+    assert.equal(q.get('product'), '10×10 Canopy Tent');
+    assert.equal(q.get('quantity'), '1');
+    assert.match(q.get('details'), re);
+  }
   const quote = read('quote.html');
   assert.ok(quote.includes('data-endpoint="/api/quote-request"') && quote.includes('<option>10×10 Canopy Tent</option>'));
   const js = read('assets/site.js');
