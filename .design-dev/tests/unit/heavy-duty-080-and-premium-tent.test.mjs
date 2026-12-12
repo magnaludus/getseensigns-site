@@ -94,3 +94,9 @@ test('the home page shows products right after the hero: no scrolling ticker, be
   assert.ok(at('class="work"') < at('id="booth"') && at('id="booth"') < at('id="seasonal"'));
   assert.match(html, /<h2 class="shop-h">Shop best sellers<\/h2>/);
 });
+
+test('the Standard tent frame is not called heavy-duty anywhere (Heavy-duty is its own quote tier)', () => {
+  for (const f of ['custom-canopy-tents/index.html', 'blog/custom-10x10-canopy-tent-buying-guide/index.html', 'index.html', 'shop/index.html', 'feeds/google-products.xml']) {
+    assert.doesNotMatch(read(f), /heavy-duty (aluminum )?(hex )?frame\b(?! [A-Z])/i, f);
+  }
+});
